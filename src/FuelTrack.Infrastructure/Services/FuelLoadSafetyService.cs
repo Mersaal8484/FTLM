@@ -360,6 +360,7 @@ public sealed class FuelLoadSafetyService(
             .OrderBy(x => x.CapturedAtUtc)
             .Select(x => new
             {
+                x.Id,
                 x.CapturedAtUtc,
                 x.ActiveLoadKw,
                 x.ApparentLoadKva,
@@ -375,6 +376,17 @@ public sealed class FuelLoadSafetyService(
             })
             .ToListAsync(ct);
 
+        var readingIds = rows.Select(x => x.Id).ToList();
+        var photoIdsByReading = readingIds.Count == 0
+            ? new Dictionary<int, IReadOnlyList<int>>()
+            : (await db.AttachmentLinks.AsNoTracking()
+                .Where(x => x.EntityType == nameof(OperationalGeneratorReading) && readingIds.Contains(x.EntityId))
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.Id)
+                .Select(x => new { x.EntityId, x.AttachmentId })
+                .ToListAsync(ct))
+                .GroupBy(x => x.EntityId)
+                .ToDictionary(group => group.Key, group => (IReadOnlyList<int>)group.Select(x => x.AttachmentId).ToList());
+
         var result = rows.Select(x => new OperationalTrendPointDto(
             x.CapturedAtUtc,
             x.ActiveLoadKw,
@@ -388,7 +400,8 @@ public sealed class FuelLoadSafetyService(
             x.OilTemperatureCelsius,
             x.PeakLoadKw,
             false,
-            ParseWarnings(x.WarningsJson))).ToList();
+            ParseWarnings(x.WarningsJson),
+            photoIdsByReading.TryGetValue(x.Id, out var photoIds) ? photoIds : [])).ToList();
 
         var hourlyProduction = await GetHourlyProductionAsync(
             generatorId,

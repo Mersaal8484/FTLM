@@ -127,6 +127,7 @@ public sealed class OperationalReviewService(
             .Select(s => new
             {
                 s.Id, s.SubStationId,
+                StationId = s.SubStation.StationId,
                 SiteName = s.SubStation.Name,
                 s.ReceivedAtUtc, s.SubmittedByUserId, s.Status,
                 SubmitterName = db.Users
@@ -148,7 +149,7 @@ public sealed class OperationalReviewService(
             .Where(r => r.OperationalSubmissionId == submissionId)
             .Select(r => new
             {
-                r.Id, r.Status, r.CapturedAtUtc, r.ReceivedAtUtc, r.WarningsJson,
+                r.Id, r.Status, r.CapturedAtUtc, r.ReceivedAtUtc, r.BusinessDate, r.WarningsJson,
                 r.RejectionReason, r.IsRunning, r.GeneratorId, GeneratorName = r.Generator.Name,
                 r.LineVoltageVolts, r.CurrentAmps, r.ActiveLoadKw, r.ApparentLoadKva,
                 r.FrequencyHz, r.PowerFactor, r.OilPressure, r.OilTemperatureCelsius,
@@ -180,7 +181,7 @@ public sealed class OperationalReviewService(
             .Where(r => r.OperationalSubmissionId == submissionId)
             .Select(r => new
             {
-                r.Id, r.Status, r.CapturedAtUtc, r.ReceivedAtUtc,
+                r.Id, r.Status, r.CapturedAtUtc, r.ReceivedAtUtc, r.BusinessDate,
                 r.FuelTankId, FuelTankName = r.FuelTank.Name, GeneratorId = r.FuelTank.GeneratorId,
                 r.LiquidLevelCm, r.ComputedLitres, r.EventType,
                 r.BeforeLiquidLevelCm, r.BeforeComputedLitres, r.DeliveryNoteLitres,
@@ -208,7 +209,7 @@ public sealed class OperationalReviewService(
             .Where(r => r.OperationalSubmissionId == submissionId)
             .Select(r => new
             {
-                r.Id, r.Status, r.CapturedAtUtc, r.ReceivedAtUtc,
+                r.Id, r.Status, r.CapturedAtUtc, r.ReceivedAtUtc, r.BusinessDate,
                 r.FeederId, FeederName = r.Feeder.Name,
                 r.ActiveLoadKw, r.ApparentLoadKva,
                 r.WarningsJson, r.RejectionReason,
@@ -285,12 +286,19 @@ public sealed class OperationalReviewService(
                 }));
         }
 
+        var zone = await GetStationTimeZoneByStationAsync(submission.StationId, cancellationToken);
+        var businessDate =
+            meterLines.Where(r => r.Kind == MeterReadingKind.DailyClosing).Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? meterLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? genLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? tankLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? feederLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? BusinessDateFromUtc(submission.ReceivedAtUtc, zone);
+
         List<DailyGeneratorFuelConsumptionDto>? dailyConsumptions = null;
         var hasDailyClosing = meterLines.Any(r => r.Kind == MeterReadingKind.DailyClosing);
         if (hasDailyClosing)
         {
-            var businessDate = meterLines.FirstOrDefault(r => r.Kind == MeterReadingKind.DailyClosing)?.BusinessDate
-                ?? DateOnly.FromDateTime(submission.ReceivedAtUtc);
 
             var siteGeneratorIds = await db.Generators.AsNoTracking()
                 .Where(g => g.SubStationId == submission.SubStationId && g.IsActive)
@@ -368,13 +376,22 @@ public sealed class OperationalReviewService(
             }
         }
 
+        var isCommercialMode = commercialMode is not null
+            && await commercialMode.IsCommercialModeAsync(cancellationToken);
+        IReadOnlyList<ReviewGeneratorOilDto>? standaloneOilAdditions =
+            isCommercialMode && (hasDailyClosing || genLines.Count > 0 || tankLines.Count > 0)
+                ? await GetStandaloneGeneratorOilAdditionsAsync(
+                    submission.SubStationId, businessDate, zone, cancellationToken)
+                : null;
+
         return Result<SubmissionDetailDto>.Success(new SubmissionDetailDto(
             submission.Id, submission.SubStationId, submission.SiteName,
             submission.ReceivedAtUtc,
             submission.SubmittedByUserId ?? 0, submission.SubmitterName,
             submission.Status.ToString(),
             genDtos, tankDtos, feederDtos, meterDtos,
-            dailyConsumptions));
+            dailyConsumptions,
+            standaloneOilAdditions));
     }
 
     private async Task<MeterDeltaDto> GetReviewMeterDeltaAsync(
@@ -542,6 +559,7 @@ public sealed class OperationalReviewService(
                 var transaction = new OilTransaction
                 {
                     SubStationId = submission.SubStationId,
+                    GeneratorId = reading.GeneratorId,
                     OilLookupId = oil.OilLookupId,
                     TransactionTypeLookupId = consumptionTypeId.Value,
                     TransactionDate = reading.CapturedAtUtc,
@@ -752,13 +770,24 @@ public sealed class OperationalReviewService(
                         throw new ReviewTransactionResultException(Result.Failure("Review bundle must be generator or feeder.", 422));
                 }
 
-                if (generatorLines.Count + tankLines.Count + feederLines.Count + meterLines.Count == 0)
+                var isGeneratorBundle = string.Equals(bundleType.Trim(), "generator", StringComparison.OrdinalIgnoreCase);
+                DateOnly? generatorBundleDate = isGeneratorBundle
+                    ? await ResolveBundleBusinessDateAsync(submission, meterLines, generatorLines, tankLines, cancellationToken)
+                    : null;
+                var pendingStandaloneOils = isGeneratorBundle && generatorBundleDate.HasValue
+                    ? await GetPendingStandaloneGeneratorOilEntitiesAsync(
+                        submission.SubStationId, subjectId, generatorBundleDate.Value, cancellationToken)
+                    : [];
+
+                if (generatorLines.Count + tankLines.Count + feederLines.Count + meterLines.Count + pendingStandaloneOils.Count == 0)
                     throw new ReviewTransactionResultException(Result.Success());
 
                 foreach (var meter in meterLines.Where(r => r.Kind == MeterReadingKind.DailyClosing))
                     await EnsureMeterIsMonotonicAsync(meter, cancellationToken);
 
                 var oilTransactions = await ApplyCommercialOilTopUpsAsync(submission, generatorLines, userId, now, cancellationToken);
+                if (pendingStandaloneOils.Count > 0)
+                    await ApprovePendingStandaloneGeneratorOilsAsync(submission.SubStationId, pendingStandaloneOils, userId, now, cancellationToken);
                 foreach (var line in generatorLines) Approve(line, now, userId);
                 foreach (var line in tankLines) Approve(line, now, userId);
                 foreach (var line in feederLines) Approve(line, now, userId);
@@ -845,8 +874,20 @@ public sealed class OperationalReviewService(
                         throw new ReviewTransactionResultException(Result.Failure("Review bundle must be generator or feeder.", 422));
                 }
 
-                if (generatorLines.Count + tankLines.Count + feederLines.Count + meterLines.Count == 0)
+                var isGeneratorBundle = string.Equals(bundleType.Trim(), "generator", StringComparison.OrdinalIgnoreCase);
+                DateOnly? generatorBundleDate = isGeneratorBundle
+                    ? await ResolveBundleBusinessDateAsync(submission, meterLines, generatorLines, tankLines, cancellationToken)
+                    : null;
+                var pendingStandaloneOils = isGeneratorBundle && generatorBundleDate.HasValue
+                    ? await GetPendingStandaloneGeneratorOilEntitiesAsync(
+                        submission.SubStationId, subjectId, generatorBundleDate.Value, cancellationToken)
+                    : [];
+
+                if (generatorLines.Count + tankLines.Count + feederLines.Count + meterLines.Count + pendingStandaloneOils.Count == 0)
                     throw new ReviewTransactionResultException(Result.Success());
+
+                foreach (var tx in pendingStandaloneOils)
+                    RejectStandaloneOilTransaction(tx, dto.Reason, now, userId);
 
                 foreach (var line in generatorLines) Reject(line, dto.Reason, now, userId);
                 foreach (var line in tankLines) Reject(line, dto.Reason, now, userId);
@@ -1001,6 +1042,211 @@ public sealed class OperationalReviewService(
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
+    private async Task<TimeZoneInfo> GetStationTimeZoneBySubStationAsync(int subStationId, CancellationToken cancellationToken)
+    {
+        var stationId = await db.SubStations.AsNoTracking()
+            .Where(s => s.Id == subStationId)
+            .Select(s => s.StationId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return await GetStationTimeZoneByStationAsync(stationId, cancellationToken);
+    }
+
+    private async Task<TimeZoneInfo> GetStationTimeZoneByStationAsync(int stationId, CancellationToken cancellationToken)
+    {
+        var zoneId = stationId > 0
+            ? await db.StationOperationalSettings.AsNoTracking()
+                .Where(s => s.StationId == stationId)
+                .Select(s => s.TimeZone)
+                .FirstOrDefaultAsync(cancellationToken) ?? StationOperationalSettings.DefaultTimeZone
+            : StationOperationalSettings.DefaultTimeZone;
+        try { return TimeZoneInfo.FindSystemTimeZoneById(zoneId); }
+        catch (TimeZoneNotFoundException) { return TimeZoneInfo.Utc; }
+        catch (InvalidTimeZoneException) { return TimeZoneInfo.Utc; }
+    }
+
+    private static DateOnly BusinessDateFromUtc(DateTime utc, TimeZoneInfo zone)
+    {
+        var normalized = DateTime.SpecifyKind(utc, DateTimeKind.Utc);
+        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(normalized, zone));
+    }
+
+    private static (DateTime StartUtc, DateTime EndUtc) GetUtcDayBounds(DateOnly businessDate, TimeZoneInfo zone)
+    {
+        var localStart = businessDate.ToDateTime(TimeOnly.MinValue);
+        var localEnd = businessDate.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        return (
+            TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localStart, DateTimeKind.Unspecified), zone),
+            TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localEnd, DateTimeKind.Unspecified), zone));
+    }
+
+    private async Task<DateOnly> ResolveBundleBusinessDateAsync(
+        OperationalSubmission submission,
+        IReadOnlyCollection<MeterReading> meterLines,
+        IReadOnlyCollection<OperationalGeneratorReading> generatorLines,
+        IReadOnlyCollection<TankLevelReading> tankLines,
+        CancellationToken cancellationToken)
+    {
+        var fromLines =
+            meterLines.Where(r => r.Kind == MeterReadingKind.DailyClosing).Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? meterLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? generatorLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault()
+            ?? tankLines.Select(r => (DateOnly?)r.BusinessDate).FirstOrDefault();
+        if (fromLines.HasValue)
+            return fromLines.Value;
+
+        var fromSubmission =
+            await db.MeterReadings.AsNoTracking()
+                .Where(r => r.OperationalSubmissionId == submission.Id && r.Kind == MeterReadingKind.DailyClosing)
+                .Select(r => (DateOnly?)r.BusinessDate).FirstOrDefaultAsync(cancellationToken)
+            ?? await db.OperationalGeneratorReadings.AsNoTracking()
+                .Where(r => r.OperationalSubmissionId == submission.Id)
+                .Select(r => (DateOnly?)r.BusinessDate).FirstOrDefaultAsync(cancellationToken)
+            ?? await db.TankLevelReadings.AsNoTracking()
+                .Where(r => r.OperationalSubmissionId == submission.Id)
+                .Select(r => (DateOnly?)r.BusinessDate).FirstOrDefaultAsync(cancellationToken)
+            ?? await db.FeederLoadReadings.AsNoTracking()
+                .Where(r => r.OperationalSubmissionId == submission.Id)
+                .Select(r => (DateOnly?)r.BusinessDate).FirstOrDefaultAsync(cancellationToken);
+        if (fromSubmission.HasValue)
+            return fromSubmission.Value;
+
+        var zone = await GetStationTimeZoneBySubStationAsync(submission.SubStationId, cancellationToken);
+        return BusinessDateFromUtc(submission.ReceivedAtUtc, zone);
+    }
+
+    private async Task<HashSet<int>> GetLinkedGeneratorReadingOilTransactionIdsAsync(
+        int subStationId, CancellationToken cancellationToken)
+    {
+        var ids = await db.OperationalGeneratorReadings.AsNoTracking()
+            .Where(r => r.OilTransactionId != null && r.OperationalSubmission.SubStationId == subStationId)
+            .Select(r => r.OilTransactionId!.Value)
+            .ToListAsync(cancellationToken);
+        return [.. ids];
+    }
+
+    private async Task<IReadOnlyList<ReviewGeneratorOilDto>> GetStandaloneGeneratorOilAdditionsAsync(
+        int subStationId,
+        DateOnly businessDate,
+        TimeZoneInfo zone,
+        CancellationToken cancellationToken)
+    {
+        var (startUtc, endUtc) = GetUtcDayBounds(businessDate, zone);
+        var linkedIds = await GetLinkedGeneratorReadingOilTransactionIdsAsync(subStationId, cancellationToken);
+
+        var rows = await db.OilTransactions.AsNoTracking()
+            .Where(t => t.SubStationId == subStationId
+                        && t.GeneratorId.HasValue
+                        && t.TransactionTypeLookup != null
+                        && t.TransactionTypeLookup.Code == OilTransactionTypeCodes.Consumption
+                        && (t.IsApproved || t.ApprovedAt == null)
+                        && (t.Reference == null || !t.Reference.StartsWith("EOD-"))
+                        && t.TransactionDate >= startUtc
+                        && t.TransactionDate < endUtc)
+            .OrderBy(t => t.TransactionDate)
+            .ThenBy(t => t.Id)
+            .Select(t => new
+            {
+                t.Id,
+                GeneratorId = t.GeneratorId!.Value,
+                t.OilLookupId,
+                OilName = t.OilLookup != null ? t.OilLookup.Name : string.Empty,
+                t.QuantityLiters,
+                t.TransactionDate,
+                t.IsApproved,
+                t.Notes
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Where(r => !linkedIds.Contains(r.Id))
+            .Select(r => new ReviewGeneratorOilDto(
+                r.Id,
+                r.GeneratorId,
+                r.OilLookupId,
+                r.OilName,
+                (decimal)r.QuantityLiters,
+                r.TransactionDate,
+                r.IsApproved,
+                r.Notes))
+            .ToList();
+    }
+
+    private async Task<List<OilTransaction>> GetPendingStandaloneGeneratorOilEntitiesAsync(
+        int subStationId,
+        int generatorId,
+        DateOnly businessDate,
+        CancellationToken cancellationToken)
+    {
+        var zone = await GetStationTimeZoneBySubStationAsync(subStationId, cancellationToken);
+        var (startUtc, endUtc) = GetUtcDayBounds(businessDate, zone);
+        var linkedIds = await GetLinkedGeneratorReadingOilTransactionIdsAsync(subStationId, cancellationToken);
+
+        var rows = await db.OilTransactions
+            .Where(t => t.SubStationId == subStationId
+                        && t.GeneratorId == generatorId
+                        && t.TransactionTypeLookup != null
+                        && t.TransactionTypeLookup.Code == OilTransactionTypeCodes.Consumption
+                        && !t.IsApproved
+                        && t.ApprovedAt == null
+                        && (t.Reference == null || !t.Reference.StartsWith("EOD-"))
+                        && t.TransactionDate >= startUtc
+                        && t.TransactionDate < endUtc)
+            .OrderBy(t => t.TransactionDate)
+            .ThenBy(t => t.Id)
+            .ToListAsync(cancellationToken);
+
+        return rows.Where(r => !linkedIds.Contains(r.Id)).ToList();
+    }
+
+    private async Task ApprovePendingStandaloneGeneratorOilsAsync(
+        int subStationId,
+        IReadOnlyCollection<OilTransaction> pendingTransactions,
+        int userId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var oilLookupIds = pendingTransactions.Select(t => t.OilLookupId).Distinct().ToList();
+        var oils = await db.Oils
+            .Include(o => o.OilLookup)
+            .Where(o => o.DeletedAt == null && o.SubStationId == subStationId && oilLookupIds.Contains(o.OilLookupId))
+            .OrderBy(o => o.Id)
+            .ToListAsync(cancellationToken);
+        var oilsByLookupId = oils
+            .GroupBy(o => o.OilLookupId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        foreach (var tx in pendingTransactions)
+        {
+            if (!oilsByLookupId.TryGetValue(tx.OilLookupId, out var oil))
+                throw new ReviewTransactionResultException(Result.Failure("One or more selected oils are unavailable at this station.", 422));
+
+            var quantity = (decimal)tx.QuantityLiters;
+            if (oil.CurrentStock < quantity)
+                throw new ReviewTransactionResultException(Result.Failure($"Insufficient stock for oil '{oil.OilLookup?.Name ?? oil.Id.ToString()}'.", 422));
+
+            oil.CurrentStock -= quantity;
+            oil.UpdatedAt = now;
+            oil.UpdatedBy = userId;
+
+            tx.IsApproved = true;
+            tx.ApprovedById = userId;
+            tx.ApprovedAt = now;
+            tx.UpdatedAt = now;
+            tx.UpdatedBy = userId;
+        }
+    }
+
+    private static void RejectStandaloneOilTransaction(OilTransaction tx, string reason, DateTime now, int userId)
+    {
+        var rejectionNote = $"Rejection Reason: {reason.Trim()}";
+        tx.IsApproved = false;
+        tx.ApprovedById = userId;
+        tx.ApprovedAt = now;
+        tx.Notes = string.IsNullOrWhiteSpace(tx.Notes) ? rejectionNote : $"{tx.Notes}\n{rejectionNote}";
+        tx.UpdatedAt = now;
+        tx.UpdatedBy = userId;
+    }
+
     private async Task<List<(OperationalGeneratorReading Reading, OilTransaction Transaction)>> ApplyCommercialOilTopUpsAsync(
         OperationalSubmission submission,
         IReadOnlyCollection<OperationalGeneratorReading> generatorLines,
@@ -1047,6 +1293,7 @@ public sealed class OperationalReviewService(
             var transaction = new OilTransaction
             {
                 SubStationId = submission.SubStationId,
+                GeneratorId = reading.GeneratorId,
                 OilLookupId = oil.OilLookupId,
                 TransactionTypeLookupId = consumptionTypeId.Value,
                 TransactionDate = reading.CapturedAtUtc,

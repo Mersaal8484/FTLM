@@ -4149,6 +4149,9 @@ namespace FuelTrack.Infrastructure.Migrations
                     b.Property<int?>("DestinationSubStationId")
                         .HasColumnType("int");
 
+                    b.Property<int?>("GeneratorId")
+                        .HasColumnType("int");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
@@ -4193,6 +4196,9 @@ namespace FuelTrack.Infrastructure.Migrations
                     b.HasIndex("ApprovedById");
 
                     b.HasIndex("DestinationSubStationId");
+
+                    b.HasIndex("GeneratorId")
+                        .HasDatabaseName("IX_OilTransactions_GeneratorId");
 
                     b.HasIndex("OilLookupId");
 
@@ -6826,6 +6832,11 @@ namespace FuelTrack.Infrastructure.Migrations
                         .HasForeignKey("DestinationSubStationId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("FuelTrack.Domain.Models.Generator", "Generator")
+                        .WithMany()
+                        .HasForeignKey("GeneratorId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("FuelTrack.Domain.Models.Lookup", "OilLookup")
                         .WithMany()
                         .HasForeignKey("OilLookupId")
@@ -6852,6 +6863,8 @@ namespace FuelTrack.Infrastructure.Migrations
                     b.Navigation("ApprovedBy");
 
                     b.Navigation("DestinationSubStation");
+
+                    b.Navigation("Generator");
 
                     b.Navigation("OilLookup");
 

@@ -20,7 +20,7 @@ public sealed record GeneratorCaptureLineDto(
     decimal? ApparentLoadKva, decimal? ReactiveLoadKvar, decimal? FrequencyHz,
     decimal? OilAddedLitres, decimal? PowerFactor,
     Guid? ClientLineId = null, decimal? PeakLoadKw = null, decimal? AirPressureBar = null,
-    DateTime? CapturedAtOverrideUtc = null, int? OilId = null);
+    DateTime? CapturedAtOverrideUtc = null, int? OilId = null, int? DailyTankId = null);
 
 public sealed record TankLevelCaptureLineDto(
     int FuelTankId, DateTime CapturedAtUtc, IReadOnlyList<int> PhotoAttachmentIds, decimal LiquidLevelCm,
@@ -91,7 +91,14 @@ public sealed record OperationalMeterReferenceDto(int Id, string Name, string? S
 public sealed record PreviousMeterReadingsDto(
     IReadOnlyList<PreviousMeterReadingDto> Readings,
     IReadOnlyList<PreviousTankLevelReadingDto>? TankReadings = null,
-    IReadOnlyList<TankDailyBalanceDto>? TankBalances = null);
+    IReadOnlyList<TankDailyBalanceDto>? TankBalances = null,
+    IReadOnlyList<DailyClosingStatusDto>? DailyClosingStatuses = null);
+
+public sealed record DailyClosingStatusDto(
+    MeterReadingSubjectType SubjectType,
+    int SubjectId,
+    DateOnly BusinessDate,
+    OperationalReadingStatus Status);
 
 public sealed record PreviousMeterReadingDto(
     MeterReadingSubjectType SubjectType,

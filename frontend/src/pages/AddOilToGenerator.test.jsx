@@ -67,3 +67,41 @@ test('back button navigates to /my-generators in enterprise mode', async () => {
 
   expect(await screen.findByText('enterprise-my-generators:/my-generators')).toBeInTheDocument();
 });
+
+test('renders oilLookupName, notes, and approval status in commercial mode history', async () => {
+  useCommercialMode.mockReturnValue({ isCommercial: true, isCommercialMode: true, modeResolved: true });
+  client.get.mockImplementation(async (url) => {
+    if (url === '/api/generators/my/11') return { data: { id: 11, name: 'PER-01', stationId: 1 } };
+    if (url === '/api/oil-transactions/generator/11') {
+      return {
+        data: [
+          {
+            id: 51,
+            oilLookupName: 'LOCK OIL',
+            quantityLiters: 15,
+            transactionDate: '2026-11-28T18:00:00Z',
+            isApproved: false,
+            approvedAt: null,
+            notes: 'Top-up before peak load',
+            reference: null,
+          },
+        ],
+      };
+    }
+    if (url === '/api/oils') return { data: [] };
+    return { data: [] };
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/generators/11/add-oil']}>
+      <Routes>
+        <Route path="/generators/:generatorId/add-oil" element={<AddOilToGenerator lang="en" />} />
+      </Routes>
+    </MemoryRouter>
+  );
+
+  expect(await screen.findByText('LOCK OIL')).toBeInTheDocument();
+  expect(screen.getByText('15')).toBeInTheDocument();
+  expect(screen.getByText('Pending')).toBeInTheDocument();
+  expect(screen.getByText('Top-up before peak load')).toBeInTheDocument();
+});

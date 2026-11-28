@@ -43,6 +43,14 @@ public static class SqliteFuelTankSchemaRepair
             "CREATE INDEX IF NOT EXISTS \"IX_OperationalGeneratorReadings_OilTransactionId\" ON \"OperationalGeneratorReadings\" (\"OilTransactionId\");",
             cancellationToken);
 
+        if (!await HasColumnAsync(dbContext, "OilTransactions", "GeneratorId", cancellationToken))
+            await dbContext.Database.ExecuteSqlRawAsync(
+                "ALTER TABLE \"OilTransactions\" ADD COLUMN \"GeneratorId\" INTEGER NULL;",
+                cancellationToken);
+        await dbContext.Database.ExecuteSqlRawAsync(
+            "CREATE INDEX IF NOT EXISTS \"IX_OilTransactions_GeneratorId\" ON \"OilTransactions\" (\"GeneratorId\");",
+            cancellationToken);
+
         // EnsureCreated does not apply new entities to an existing SQLite file. The
         // commercial capture references include the optional generator/oil setup,
         // so a database created before C6.1 must receive this additive table before

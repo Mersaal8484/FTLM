@@ -8,8 +8,16 @@ import usePermissions from '../permissions/usePermissions';
 
 const isSolarMeter = (meter) => meter.meterTypeCode === 'SolarProductionMeter' || meter.meterTypeCode === 'SolarMeter';
 const isDailyTank = (tank) => tank.tankRole === 2 || tank.tankRole === 'Daily';
+const isGeneratorMeterSubject = (subjectType) =>
+  subjectType === 0 || subjectType === 1 || subjectType === 'GeneratorEnergyProduced' || subjectType === 'GeneratorRunningHours';
+const isFeederOrSolarMeterSubject = (subjectType) =>
+  subjectType === 2 || subjectType === 'FeederEnergySent' || subjectType === 3 || subjectType === 'SolarEnergyProduced';
+const isPendingDailyClosingStatus = (status) =>
+  status === 0 || status === 'Pending' || status === 5 || status === 'AwaitingPhoto';
+const isApprovedDailyClosingStatus = (status) =>
+  status === 1 || status === 'Approved' || status === 3 || status === 'Recorded';
 
-function GeneratorCard({ source, details, dailyTank, prevEnergy, prevHours, mode }) {
+function GeneratorCard({ source, details, dailyTank, prevEnergy, prevHours, dailyPendingDate, dailyApprovedDate, mode }) {
   const { t } = useTranslation();
   const { can } = usePermissions();
   const generatorName = source?.name || details?.name || '';
@@ -52,6 +60,8 @@ function GeneratorCard({ source, details, dailyTank, prevEnergy, prevHours, mode
       <div className="gen-stat-item"><div className="gen-stat-label">{t('operational.commercialCapture.oilType')}</div><div className="gen-stat-value">{details?.assignedOilTypes?.map((oil) => oil.name).join(', ') || '—'}</div></div>
     </div>}
     {oilLow && <div className="form-error"><AlertCircle size={15} />{t('operational.commercialCapture.lowOil')}</div>}
+    {isDaily && dailyPendingDate && <div className="form-error"><AlertCircle size={15} />{t('operational.commercialCapture.hubDailyPendingNotice', { date: dailyPendingDate })}</div>}
+    {isDaily && !dailyPendingDate && dailyApprovedDate && <div className="form-error"><AlertCircle size={15} />{t('operational.commercialCapture.hubDailyApprovedNotice', { date: dailyApprovedDate })}</div>}
     <div className="gen-card-actions">
       {!isDaily ? (
         <Link to={`/operations/capture?kind=hourly-generator&generatorId=${source.id}`} className="btn btn-primary btn-sm">
@@ -89,6 +99,7 @@ export default function CommercialCaptureHub() {
   const [generatorDetails, setGeneratorDetails] = useState([]);
   const [fuelTanks, setFuelTanks] = useState([]);
   const [previousReadings, setPreviousReadings] = useState([]);
+  const [dailyClosingStatuses, setDailyClosingStatuses] = useState([]);
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'daily' ? 'daily' : 'hourly';
   const setActiveTab = (tab) => setSearchParams({ tab: tab === 'daily' ? 'daily' : 'hourly' }, { replace: true });
@@ -106,7 +117,7 @@ export default function CommercialCaptureHub() {
           client.get('/api/operational-captures/references'),
           client.get('/api/generators/my').catch(() => ({ data: [] })),
           client.get('/api/fuel-tanks').catch(() => ({ data: [] })),
-          client.get('/api/operational-captures/previous-readings').catch(() => ({ data: { readings: [] } })),
+          client.get('/api/operational-captures/previous-readings').catch(() => ({ data: { readings: [], dailyClosingStatuses: [] } })),
         ]);
         if (!active) return;
         const tankData = tankResponse.data;
@@ -114,6 +125,7 @@ export default function CommercialCaptureHub() {
         setGeneratorDetails(Array.isArray(generatorResponse.data) ? generatorResponse.data : []);
         setFuelTanks(Array.isArray(tankData) ? tankData : (tankData?.items || []));
         setPreviousReadings(Array.isArray(prevResponse.data?.readings) ? prevResponse.data.readings : []);
+        setDailyClosingStatuses(Array.isArray(prevResponse.data?.dailyClosingStatuses) ? prevResponse.data.dailyClosingStatuses : []);
       } catch {
         if (active) setError(true);
       } finally {
@@ -127,6 +139,35 @@ export default function CommercialCaptureHub() {
   const detailsById = useMemo(() => new Map(generatorDetails.map((generator) => [generator.id, generator])), [generatorDetails]);
   const prevReading = (generatorId, numericType, namedType) =>
     previousReadings.find((r) => r.subjectId === generatorId && (r.subjectType === numericType || r.subjectType === namedType))?.latestAny ?? null;
+  const todayBusinessDate = new Date().toISOString().slice(0, 10);
+  const generatorDailyPendingDate = (generatorId) =>
+    dailyClosingStatuses.some((item) =>
+      Number(item.subjectId) === Number(generatorId)
+      && isGeneratorMeterSubject(item.subjectType)
+      && item.businessDate === todayBusinessDate
+      && isPendingDailyClosingStatus(item.status))
+      ? todayBusinessDate
+      : null;
+  const generatorDailyApprovedDate = (generatorId) =>
+    dailyClosingStatuses.some((item) =>
+      Number(item.subjectId) === Number(generatorId)
+      && isGeneratorMeterSubject(item.subjectType)
+      && item.businessDate === todayBusinessDate
+      && isApprovedDailyClosingStatus(item.status))
+      ? todayBusinessDate
+      : null;
+  const feedersDailyLock = (() => {
+    const todayEntries = dailyClosingStatuses.filter((item) =>
+      isFeederOrSolarMeterSubject(item.subjectType)
+      && item.businessDate === todayBusinessDate);
+    if (todayEntries.some((item) => isPendingDailyClosingStatus(item.status))) {
+      return { type: 'pending', date: todayBusinessDate };
+    }
+    if (todayEntries.some((item) => isApprovedDailyClosingStatus(item.status))) {
+      return { type: 'approved', date: todayBusinessDate };
+    }
+    return null;
+  })();
   const dailyTankByGeneratorId = useMemo(() => {
     const map = new Map();
     for (const tank of fuelTanks) {
@@ -161,14 +202,14 @@ export default function CommercialCaptureHub() {
     <section>
       <h2 className="operational-section-title"><Zap size={18} />{t(isDaily ? 'operational.commercialCapture.dailyGeneratorsTitle' : 'operational.commercialCapture.hourlyGeneratorsTitle')}</h2>
       {generators.length > 0
-        ? <div className="grid-auto">{generators.map((generator) => <GeneratorCard key={generator.id} source={generator} details={detailsById.get(generator.id)} dailyTank={dailyTankByGeneratorId.get(Number(generator.id))} prevEnergy={prevReading(generator.id, 0, 'GeneratorEnergyProduced')} prevHours={prevReading(generator.id, 1, 'GeneratorRunningHours')} mode={activeTab} />)}</div>
+        ? <div className="grid-auto">{generators.map((generator) => <GeneratorCard key={generator.id} source={generator} details={detailsById.get(generator.id)} dailyTank={dailyTankByGeneratorId.get(Number(generator.id))} prevEnergy={prevReading(generator.id, 0, 'GeneratorEnergyProduced')} prevHours={prevReading(generator.id, 1, 'GeneratorRunningHours')} dailyPendingDate={generatorDailyPendingDate(generator.id)} dailyApprovedDate={generatorDailyApprovedDate(generator.id)} mode={activeTab} />)}</div>
         : <p className="capture-empty">{t('operational.commercialCapture.noGenerators')} <Link to="/generators">{t('operational.commercialCapture.configureGenerators')}</Link></p>}
     </section>
 
     {isDaily && <section>
       <h2 className="operational-section-title"><Gauge size={18} />{t('operational.commercialCapture.feedersTitle')}</h2>
       {(feeders.length > 0 || solarMeters.length > 0)
-        ? <article className="section-card"><div><strong>{t('operational.commercialCapture.feedersTitle')}</strong><p>{t('operational.commercialCapture.feedersSummary', { feeders: feeders.length, solar: solarMeters.length })}</p></div><Link to="/operations/capture?kind=daily-feeders" className="btn btn-primary"><Activity size={16} />{t('operational.commercialCapture.recordDailyClosing')}</Link></article>
+        ? <article className="section-card"><div><strong>{t('operational.commercialCapture.feedersTitle')}</strong><p>{t('operational.commercialCapture.feedersSummary', { feeders: feeders.length, solar: solarMeters.length })}</p>{feedersDailyLock && <div className="form-error"><AlertCircle size={15} />{t(feedersDailyLock.type === 'pending' ? 'operational.commercialCapture.hubDailyPendingNotice' : 'operational.commercialCapture.hubDailyApprovedNotice', { date: feedersDailyLock.date })}</div>}</div><Link to="/operations/capture?kind=daily-feeders" className="btn btn-primary"><Activity size={16} />{t('operational.commercialCapture.recordDailyClosing')}</Link></article>
         : <p className="capture-empty">{t('operational.commercialCapture.noFeeders')} <Link to="/meters">{t('operational.commercialCapture.configureMeters')}</Link></p>}
     </section>}
   </section>;

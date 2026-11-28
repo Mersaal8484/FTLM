@@ -286,6 +286,7 @@ export default function OperationalDailyLog() {
                 <th style={{ padding: '10px 8px' }}>{t('operational.log.waterTemp')}</th>
                 <th style={{ padding: '10px 8px' }}>{t('operational.log.oilTemp')}</th>
                 <th style={{ padding: '10px 8px' }}>{t('operational.log.peakKw')}</th>
+                <th style={{ padding: '10px 8px' }}>{t('operational.log.photos')}</th>
                 <th style={{ padding: '10px 8px' }}>{t('operational.log.markers')}</th>
               </tr>
             </thead>
@@ -303,6 +304,17 @@ export default function OperationalDailyLog() {
                   <td style={{ padding: '8px' }}>{row.waterTemperatureCelsius != null ? row.waterTemperatureCelsius : '-'}</td>
                   <td style={{ padding: '8px' }}>{row.oilTemperatureCelsius != null ? row.oilTemperatureCelsius : '-'}</td>
                   <td style={{ padding: '8px' }}>{row.peakLoadKw != null ? row.peakLoadKw : '-'}</td>
+                  <td style={{ padding: '8px' }}>
+                    {row.photoAttachmentIds?.length ? (
+                      <div style={{ display: 'flex', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {row.photoAttachmentIds.map((attachmentId) => (
+                          <a key={attachmentId} href={`/api/operational-photos/${attachmentId}`} target="_blank" rel="noreferrer">
+                            <img src={`/api/operational-photos/${attachmentId}`} alt={t('operational.log.photos')} style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 5 }} />
+                          </a>
+                        ))}
+                      </div>
+                    ) : '-'}
+                  </td>
                   <td style={{ padding: '8px', color: '#f59e0b', fontSize: 12 }}>
                     {row.markers?.length ? row.markers.join(', ') : '-'}
                   </td>

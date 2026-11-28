@@ -349,4 +349,45 @@ describe('OperationalReview — detail / approve flow', () => {
     expect(view.container.querySelectorAll('img')).toHaveLength(1);
     expect(screen.getByRole('button', { name: /approve feeder data|اعتماد بيانات الفيدر/i })).toBeInTheDocument();
   });
+
+  test('displays standalone generator oil additions per generator and deduplicates across grouped submissions', async () => {
+    const standaloneOilAdditions = [
+      { transactionId: 301, generatorId: 7, oilLookupId: 21, oilName: 'LOCK OIL', quantityLitres: 15, transactionDate: '2026-11-07T18:00:00Z', isApproved: false, notes: null },
+      { transactionId: 302, generatorId: 8, oilLookupId: 21, oilName: 'LOCK OIL', quantityLitres: 10, transactionDate: '2026-11-07T18:05:00Z', isApproved: false, notes: null },
+    ];
+    const sub1 = {
+      ...detailResponse,
+      id: 1,
+      generatorLines: [{
+        id: 71, status: 'Pending', capturedAtUtc: '2026-11-07T20:00:00Z', receivedAtUtc: '2026-11-07T20:01:00Z',
+        hasSkewWarning: false, photoAttachmentIds: [401], warningsJson: null, rejectionReason: null, hasReuseWarning: false,
+        values: { generatorId: 7, generatorName: 'Generator 7', oilId: null, oilName: null, oilAddedLitres: 0 },
+      }],
+      standaloneOilAdditions,
+    };
+    const sub2 = {
+      ...detailResponse,
+      id: 2,
+      generatorLines: [{
+        id: 72, status: 'Pending', capturedAtUtc: '2026-11-07T20:02:00Z', receivedAtUtc: '2026-11-07T20:03:00Z',
+        hasSkewWarning: false, photoAttachmentIds: [402], warningsJson: null, rejectionReason: null, hasReuseWarning: false,
+        values: { generatorId: 8, generatorName: 'Generator 8', oilId: null, oilName: null, oilAddedLitres: 0 },
+      }],
+      standaloneOilAdditions,
+    };
+
+    client.get
+      .mockResolvedValueOnce({ data: [pendingSubmission, { ...pendingSubmission, id: 2 }] })
+      .mockResolvedValueOnce({ data: sub1 })
+      .mockResolvedValueOnce({ data: sub2 });
+
+    renderReview();
+    fireEvent.click(await screen.findByText('المحطة الرئيسية'));
+
+    expect(await screen.findByText('Generator 7')).toBeInTheDocument();
+    expect(screen.getByText('Generator 8')).toBeInTheDocument();
+    expect(screen.getAllByText('LOCK OIL')).toHaveLength(2);
+    expect(screen.getByText('15 L')).toBeInTheDocument();
+    expect(screen.getByText('10 L')).toBeInTheDocument();
+  });
 });

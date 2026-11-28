@@ -45,7 +45,8 @@ public sealed record OperationalTrendPointDto(
     decimal? OilTemperatureCelsius,
     decimal? PeakLoadKw,
     bool IsEstimated,
-    IReadOnlyList<string> Markers);
+    IReadOnlyList<string> Markers,
+    IReadOnlyList<int>? PhotoAttachmentIds = null);
 
 public sealed record HourlyProductionPointDto(
     DateTime SlotStartUtc,

@@ -558,4 +558,135 @@ public sealed class OperationalReviewServiceTests
         Assert.Equal(100m, meterLine.PreviousApprovedValue);
         Assert.Equal(400m, meterLine.DeltaPreview);
     }
+
+    [Fact]
+    public async Task CommercialReview_SurfacesApprovesAndRejectsStandaloneGeneratorOilAdditions()
+    {
+        await using var db = CreateDb();
+        var (submissionId, submitterId, reviewerId, subStationId, _) = await SeedPendingSubmissionAsync(db);
+        var now = DateTime.UtcNow;
+
+        var gen2 = new Generator
+        {
+            Id = 2,
+            SubStationId = subStationId,
+            Name = "Gen-2",
+            SerialNumber = "G2",
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var oilCategory = new LookupCategory { Id = 20, Name = "OilType", DisplayName = "Oil", CreatedAt = now, UpdatedAt = now };
+        var txCategory = new LookupCategory { Id = 100, Name = "OilTransactionType", DisplayName = "Oil transactions", CreatedAt = now, UpdatedAt = now };
+        var lockOilLookup = new Lookup { Id = 21, CategoryId = oilCategory.Id, Category = oilCategory, Name = "LOCK OIL", CreatedAt = now, UpdatedAt = now };
+        var consumptionLookup = new Lookup { Id = 22, CategoryId = txCategory.Id, Category = txCategory, Name = "Consumption", Code = "Consumption", IsActive = true, CreatedAt = now, UpdatedAt = now };
+        var oil = new Oil { Id = 23, OilLookupId = lockOilLookup.Id, OilLookup = lockOilLookup, SubStationId = subStationId, CurrentStock = 100m, MinStock = 10m, IsActive = true, CreatedAt = now, UpdatedAt = now };
+
+        db.AddRange(
+            gen2,
+            oilCategory,
+            txCategory,
+            lockOilLookup,
+            consumptionLookup,
+            oil,
+            new CustomerFeatureSetting
+            {
+                Key = CommercialStationModeService.FeatureKey,
+                IsEnabled = true,
+                Value = CommercialStationModeService.CommercialModeValue,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+
+        var pendingMeter = await db.MeterReadings.SingleAsync();
+        var dayStartUtc = new DateTime(pendingMeter.BusinessDate.Year, pendingMeter.BusinessDate.Month, pendingMeter.BusinessDate.Day, 0, 0, 0, DateTimeKind.Utc);
+        var txGen1 = new OilTransaction
+        {
+            SubStationId = subStationId,
+            GeneratorId = 1,
+            OilLookupId = lockOilLookup.Id,
+            TransactionTypeLookupId = consumptionLookup.Id,
+            TransactionDate = dayStartUtc.AddHours(10),
+            QuantityLiters = 15,
+            IsApproved = false,
+            CreatedAt = now,
+            UpdatedAt = now,
+            CreatedBy = submitterId,
+            UpdatedBy = submitterId
+        };
+        var txGen2 = new OilTransaction
+        {
+            SubStationId = subStationId,
+            GeneratorId = 2,
+            OilLookupId = lockOilLookup.Id,
+            TransactionTypeLookupId = consumptionLookup.Id,
+            TransactionDate = dayStartUtc.AddHours(11),
+            QuantityLiters = 10,
+            IsApproved = false,
+            CreatedAt = now,
+            UpdatedAt = now,
+            CreatedBy = submitterId,
+            UpdatedBy = submitterId
+        };
+        var txDifferentDay = new OilTransaction
+        {
+            SubStationId = subStationId,
+            GeneratorId = 1,
+            OilLookupId = lockOilLookup.Id,
+            TransactionTypeLookupId = consumptionLookup.Id,
+            TransactionDate = dayStartUtc.AddDays(-2).AddHours(10),
+            QuantityLiters = 99,
+            IsApproved = false,
+            CreatedAt = now,
+            UpdatedAt = now,
+            CreatedBy = submitterId,
+            UpdatedBy = submitterId
+        };
+        db.AddRange(txGen1, txGen2, txDifferentDay);
+        db.OperationalGeneratorReadings.Add(new OperationalGeneratorReading
+        {
+            OperationalSubmissionId = submissionId,
+            GeneratorId = 2,
+            ClientLineId = Guid.NewGuid(),
+            CapturedAtUtc = pendingMeter.CapturedAtUtc,
+            ReceivedAtUtc = pendingMeter.ReceivedAtUtc,
+            BusinessDate = pendingMeter.BusinessDate,
+            Status = OperationalReadingStatus.Pending,
+            IsRunning = false,
+            CreatedAt = now,
+            UpdatedAt = now,
+            CreatedBy = submitterId,
+            UpdatedBy = submitterId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db, commercialMode: true);
+        var detail = await service.GetSubmissionDetailAsync(submissionId, reviewerId);
+        Assert.True(detail.IsSuccess, detail.Error);
+        var additions = detail.Value!.StandaloneOilAdditions!;
+        Assert.Equal(2, additions.Count);
+        Assert.Contains(additions, x => x.GeneratorId == 1 && x.OilName == "LOCK OIL" && x.QuantityLitres == 15m);
+        Assert.Contains(additions, x => x.GeneratorId == 2 && x.OilName == "LOCK OIL" && x.QuantityLitres == 10m);
+        Assert.DoesNotContain(additions, x => x.QuantityLitres == 99m);
+
+        // Approve generator 1 bundle -> deducts 15L and marks txGen1 approved, leaving txGen2 & stock untouched for gen2
+        var approveRes = await service.ApproveBundleAsync(submissionId, "generator", 1, reviewerId);
+        Assert.True(approveRes.IsSuccess, approveRes.Error);
+        Assert.Equal(85m, (await db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+        Assert.True((await db.OilTransactions.SingleAsync(x => x.Id == txGen1.Id)).IsApproved);
+        Assert.False((await db.OilTransactions.SingleAsync(x => x.Id == txGen2.Id)).IsApproved);
+
+        // Reject generator 2 bundle -> does not deduct 10L and marks txGen2 rejected so it drops from review details
+        var rejectRes = await service.RejectBundleAsync(submissionId, "generator", 2, new RejectLineDto("Wrong entry"), reviewerId);
+        Assert.True(rejectRes.IsSuccess, rejectRes.Error);
+        Assert.Equal(85m, (await db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+        var rejectedTx = await db.OilTransactions.SingleAsync(x => x.Id == txGen2.Id);
+        Assert.False(rejectedTx.IsApproved);
+        Assert.NotNull(rejectedTx.ApprovedAt);
+
+        var afterRejectDetail = await service.GetSubmissionDetailAsync(submissionId, reviewerId);
+        Assert.True(afterRejectDetail.IsSuccess);
+        var remainingAddition = Assert.Single(afterRejectDetail.Value!.StandaloneOilAdditions!);
+        Assert.Equal(txGen1.Id, remainingAddition.TransactionId);
+    }
 }

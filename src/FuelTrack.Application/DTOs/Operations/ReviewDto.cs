@@ -30,7 +30,18 @@ public sealed record SubmissionDetailDto(
     IReadOnlyList<ReviewLineDto> TankLines,
     IReadOnlyList<ReviewLineDto> FeederLines,
     IReadOnlyList<ReviewMeterLineDto> MeterLines,
-    IReadOnlyList<DailyGeneratorFuelConsumptionDto>? DailyFuelConsumptions = null);
+    IReadOnlyList<DailyGeneratorFuelConsumptionDto>? DailyFuelConsumptions = null,
+    IReadOnlyList<ReviewGeneratorOilDto>? StandaloneOilAdditions = null);
+
+public sealed record ReviewGeneratorOilDto(
+    int TransactionId,
+    int GeneratorId,
+    int OilLookupId,
+    string OilName,
+    decimal QuantityLitres,
+    DateTime TransactionDate,
+    bool IsApproved,
+    string? Notes);
 
 public sealed record ReviewLineDto(
     int Id,

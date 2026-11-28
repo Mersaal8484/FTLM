@@ -529,6 +529,16 @@ namespace FuelTrack.Infrastructure
                 .OnDelete(DeleteBehavior.Restrict);
 
             modelBuilder.Entity<OilTransaction>()
+                .HasOne(ot => ot.Generator)
+                .WithMany()
+                .HasForeignKey(ot => ot.GeneratorId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<OilTransaction>()
+                .HasIndex(ot => ot.GeneratorId)
+                .HasDatabaseName("IX_OilTransactions_GeneratorId");
+
+            modelBuilder.Entity<OilTransaction>()
                 .HasOne(ot => ot.OilLookup)
                 .WithMany()
                 .HasForeignKey(ot => ot.OilLookupId)

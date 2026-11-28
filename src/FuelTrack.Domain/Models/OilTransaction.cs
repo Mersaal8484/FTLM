@@ -18,6 +18,9 @@ namespace FuelTrack.Domain.Models
         public int? SourceSubStationId { get; set; }
         public int? DestinationSubStationId { get; set; }
 
+        // -- المولد المرتبط (اختياري — يُعبأ عند الإضافة المباشرة للمولد) --
+        public int? GeneratorId { get; set; }
+
         // -- الاعتماد --
         public bool IsApproved { get; set; } = false;
         public int? ApprovedById { get; set; }
@@ -36,5 +39,6 @@ namespace FuelTrack.Domain.Models
         public SubStation? SourceSubStation { get; set; }
         public SubStation? DestinationSubStation { get; set; }
         public User? ApprovedBy { get; set; }
+        public Generator? Generator { get; set; }
     }
 }

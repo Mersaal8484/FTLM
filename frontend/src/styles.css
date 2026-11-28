@@ -551,6 +551,10 @@ input[type="email"] {
 }
 .data-table tr:last-child td { border-bottom: none; }
 .data-table tbody tr:hover td { background: var(--surface-2); }
+.data-table.operational-review-table th,
+.data-table.operational-review-table td {
+  text-align: center;
+}
 
 /* --- Buttons --- */
 .btn {

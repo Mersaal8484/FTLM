@@ -82,7 +82,7 @@ export const appTranslations = {
           title: 'Review Submissions', queue: 'Pending Submissions', empty: 'No pending submissions.',
           approveSubmission: 'Approve Submission', approveGeneratorBundle: 'Approve generator data', approveFeederBundle: 'Approve feeder data', rejectBundle: 'Reject this data', confirmApproveBundle: 'Approve only this generator or feeder data?', rejectLine: 'Reject Line', rejectReason: 'Rejection reason (required)',
           dailyFuelConsumptionTitle: 'Daily Generator Fuel Consumption', fuelFormulaNote: 'Consumption Formula = Opening Stock + Refills/Transfers − Closing Stock',
-          openingBalance: 'Opening Stock', refillsIn: 'Refills / In', closingBalance: 'Closing Stock',
+          openingBalance: 'Day Opening Balance (L)', refillsIn: 'Refills / In', closingBalance: 'Day Closing Balance (L)',
           consumptionLitres: 'Consumption (L)', producedKwh: 'Produced Energy (kWh)', kwhPerLiter: 'Efficiency Rate (kWh/L)',
           generatorEndOfDayTitle: 'End-of-day generator review', generatorEndOfDayNote: 'Each row is reviewed independently; only its approved readings affect official stock and counters.',
           feederEndOfDayTitle: 'End-of-day feeder review', noGeneratorEndOfDayData: 'No generator end-of-day readings were submitted.', noFeederEndOfDayData: 'No feeder end-of-day readings were submitted.',
@@ -213,6 +213,7 @@ export const appTranslations = {
           waterTemp: 'Water Temp (°C)',
           oilTemp: 'Oil Temp (°C)',
           peakKw: 'Peak (kW)',
+          photos: 'Photos',
           markers: 'Safety Markers',
         },
       },
@@ -456,7 +457,7 @@ export const appTranslations = {
           title: '\u0645\u0631\u0627\u062c\u0639\u0629 \u0627\u0644\u0625\u0631\u0633\u0627\u0644\u0627\u062a', queue: '\u0627\u0644\u0625\u0631\u0633\u0627\u0644\u0627\u062a \u0627\u0644\u0645\u0639\u0644\u0651\u0642\u0629', empty: '\u0644\u0627 \u062a\u0648\u062c\u062f \u0625\u0631\u0633\u0627\u0644\u0627\u062a \u0645\u0639\u0644\u0651\u0642\u0629.',
           approveSubmission: '\u0627\u0639\u062a\u0645\u0627\u062f \u0627\u0644\u0625\u0631\u0633\u0627\u0644', approveGeneratorBundle: '\u0627\u0639\u062a\u0645\u0627\u062f \u0628\u064a\u0627\u0646\u0627\u062a \u0627\u0644\u0645\u0648\u0644\u062f', approveFeederBundle: '\u0627\u0639\u062a\u0645\u0627\u062f \u0628\u064a\u0627\u0646\u0627\u062a \u0627\u0644\u0641\u064a\u062f\u0631', rejectBundle: '\u0631\u0641\u0636 \u0647\u0630\u0647 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a', confirmApproveBundle: '\u0647\u0644 \u062a\u0631\u064a\u062f \u0627\u0639\u062a\u0645\u0627\u062f \u0628\u064a\u0627\u0646\u0627\u062a \u0647\u0630\u0627 \u0627\u0644\u0645\u0648\u0644\u062f \u0623\u0648 \u0627\u0644\u0641\u064a\u062f\u0631 \u0641\u0642\u0637\u061f', rejectLine: '\u0631\u0641\u0636 \u0627\u0644\u0633\u0637\u0631', rejectReason: '\u0633\u0628\u0628 \u0627\u0644\u0631\u0641\u0636 (\u0645\u0637\u0644\u0648\u0628)',
           dailyFuelConsumptionTitle: 'استهلاك الوقود اليومي للمولدات', fuelFormulaNote: 'معادلة الاستهلاك = رصيد البداية + التعبئة/التحويلات − رصيد نهاية اليوم',
-          openingBalance: 'رصيد البداية', refillsIn: 'الوارد / التعبئة', closingBalance: 'رصيد النهاية',
+          openingBalance: 'رصيد بداية اليوم (لتر)', refillsIn: 'الوارد / التعبئة', closingBalance: 'رصيد نهاية اليوم (لتر)',
           consumptionLitres: 'الاستهلاك (لتر)', producedKwh: 'الطاقة المنتجة (kWh)', kwhPerLiter: 'معدل الكفاءة (kWh/L)',
           generatorEndOfDayTitle: 'مراجعة قراءات نهاية اليوم للمولدات', generatorEndOfDayNote: 'كل صف يُراجع ويُعتمد أو يُرفض بشكل مستقل، ولا تؤثر إلا البيانات المعتمدة في المخزون والعدادات الرسمية.',
           feederEndOfDayTitle: 'مراجعة قراءات نهاية اليوم للفيدرات', noGeneratorEndOfDayData: 'لا توجد قراءات نهاية يوم للمولدات في هذا الإرسال.', noFeederEndOfDayData: 'لا توجد قراءات نهاية يوم للفيدرات في هذا الإرسال.',
@@ -599,6 +600,7 @@ export const appTranslations = {
           waterTemp: 'حرارة الماء (°م)',
           oilTemp: 'حرارة الزيت (°م)',
           peakKw: 'أعلى حمل (kW)',
+          photos: 'الصور',
           markers: 'علامات السلامة',
         },
       },
@@ -858,6 +860,10 @@ Object.assign(appTranslations.en.translation.operational.commercialCapture, {
   dailyTankLevelRequired: 'Enter the daily tank level before submitting the end-of-day reading.',
   addGeneratorScreenPhoto: 'Add generator screen photo',
   addDailyTankPhoto: 'Add daily tank level photo',
+  dailyClosingPendingLock: 'An end-of-day reading for {{date}} is already pending review. Re-entry for the same date is not allowed until it is rejected, or select a different business date.',
+  dailyClosingApprovedLock: 'An end-of-day reading for {{date}} is already approved. Select a different business date.',
+  hubDailyPendingNotice: 'End-of-day ({{date}}) is pending review until rejected.',
+  hubDailyApprovedNotice: 'End-of-day ({{date}}) is already approved.',
 });
 Object.assign(appTranslations.ar.translation, {
   generatorMaintenance: {
@@ -920,6 +926,10 @@ Object.assign(appTranslations.ar.translation.operational.commercialCapture, {
   dailyTankLevelRequired: 'أدخل مستوى الخزان اليومي قبل إرسال قراءة نهاية اليوم.',
   addGeneratorScreenPhoto: 'إضافة صورة شاشة المولد',
   addDailyTankPhoto: 'إضافة صورة مستوى الخزان',
+  dailyClosingPendingLock: 'توجد قراءة نهاية يوم معلّقة بتاريخ {{date}} بانتظار الاعتماد أو الرفض. لا يُسمح بإعادة الإدخال لنفس اليوم حتى يتم رفض الطلب، أو يمكنك اختيار تاريخ عمل مختلف.',
+  dailyClosingApprovedLock: 'تم اعتماد قراءة نهاية اليوم بتاريخ {{date}} مسبقاً. اختر تاريخ عمل مختلفاً.',
+  hubDailyPendingNotice: 'قراءة نهاية اليوم ({{date}}) معلّقة بانتظار الاعتماد أو الرفض.',
+  hubDailyApprovedNotice: 'قراءة نهاية اليوم ({{date}}) معتمدة مسبقاً.',
 });
 
 i18n

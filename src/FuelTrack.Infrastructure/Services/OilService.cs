@@ -263,6 +263,7 @@ public class OilService : IOilService
             tx = new OilTransaction
             {
                 SubStationId = generator.SubStationId,
+                GeneratorId = dto.GeneratorId,
                 OilLookupId = oilLookupId,
                 TransactionTypeLookupId = consumptionTxType.Id,
                 TransactionDate = DateTime.UtcNow,

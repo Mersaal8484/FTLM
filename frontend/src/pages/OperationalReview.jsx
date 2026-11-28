@@ -147,6 +147,11 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
     feederLines: linesFrom('feederLines'),
     meterLines: linesFrom('meterLines'),
     dailyFuelConsumptions: sourceDetails.flatMap((detail) => detail.dailyFuelConsumptions || []),
+    standaloneOilAdditions: [...new Map(
+      sourceDetails
+        .flatMap((detail) => detail.standaloneOilAdditions || [])
+        .map((item) => [item.transactionId, item])
+    ).values()],
   };
 
   const dateStr = (s) => new Date(s).toLocaleString('en-US');
@@ -229,8 +234,20 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
     const hours = counterBySubject(1, generatorId);
     const tank = tankLines.at(-1);
     const entries = [...generatorLines, energy, hours, ...tankLines].filter(Boolean);
-    const submittedOilLitres = generatorLines.reduce((total, line) => total + (Number(line.values?.oilAddedLitres) || 0), 0);
-    const oilLine = latestCaptured(generatorLines.filter((line) => line.values?.oilName || line.values?.oilId));
+    const standaloneOilAdditions = (data.standaloneOilAdditions || []).filter(
+      (item) => Number(item.generatorId) === Number(generatorId)
+    );
+    const submittedOilLitres =
+      generatorLines.reduce((total, line) => total + (Number(line.values?.oilAddedLitres) || 0), 0) +
+      standaloneOilAdditions.reduce((total, item) => total + (Number(item.quantityLitres) || 0), 0);
+    const sortedGeneratorOilLines = [...generatorLines.filter((line) => line.values?.oilName || line.values?.oilId)]
+      .sort((left, right) => new Date(right.capturedAtUtc || right.receivedAtUtc || 0) - new Date(left.capturedAtUtc || left.receivedAtUtc || 0));
+    const sortedStandaloneOils = [...standaloneOilAdditions]
+      .sort((left, right) => new Date(right.transactionDate || 0) - new Date(left.transactionDate || 0));
+    const oilNames = [...new Set([
+      ...sortedGeneratorOilLines.map((line) => line.values?.oilName).filter(Boolean),
+      ...sortedStandaloneOils.map((item) => item.oilName).filter(Boolean),
+    ])];
     const firstTank = tankLines[0];
     const consumptionCandidates = (data.dailyFuelConsumptions || []).filter((consumption) => consumption.generatorId === generatorId);
     const preview = consumptionCandidates.find((consumption) =>
@@ -272,8 +289,8 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
         consumptionLitres,
       },
       oil: {
-        name: oilLine?.values?.oilName,
-        litres: submittedOilLitres || null,
+        name: oilNames.length > 0 ? oilNames.join(', ') : null,
+        litres: submittedOilLitres > 0 ? submittedOilLitres : null,
       },
       name: generator?.values?.generatorName || energy?.subjectName || hours?.subjectName || t('operational.review.unnamedGenerator'),
       photoAttachmentIds: photoIds(...entries),
@@ -413,7 +430,7 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>{t('operational.review.noGeneratorEndOfDayData')}</p>
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="data-table" style={{ fontSize: 12, width: '100%', minWidth: 1600 }}>
+                <table className="data-table operational-review-table" style={{ fontSize: 12, width: '100%', minWidth: 1600 }}>
                   <thead>
                     <tr>
                       <th>{t('generators.table.name')}</th>
@@ -448,8 +465,8 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
                         <td style={{ color: 'var(--success)' }}>{row.fuel.inboundRefillsLitres != null ? `+${displayNumber(row.fuel.inboundRefillsLitres)}` : '—'}</td>
                         <td>{displayNumber(row.fuel.closingBalanceLitres)}</td>
                         <td style={{ fontWeight: 800, color: 'var(--primary)' }}>{displayNumber(row.fuel.consumptionLitres)}</td>
-                        <td>{row.oil.name || '—'}</td>
-                        <td>{row.oil.litres != null ? `${displayNumber(row.oil.litres)} L` : '—'}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{row.oil.name || '—'}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{row.oil.litres != null ? `${displayNumber(row.oil.litres)} L` : '—'}</td>
                         <td>{displayNumber(row.energy?.previousApprovedValue)}</td>
                         <td style={{ fontWeight: 700 }}>{displayNumber(row.energy?.rawValue)}</td>
                         <td style={{ fontWeight: 800 }}>{displayNumber(meterDifference(row.energy))}</td>
@@ -475,7 +492,7 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>{t('operational.review.noFeederEndOfDayData')}</p>
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="data-table" style={{ fontSize: 12, width: '100%', minWidth: 650 }}>
+                <table className="data-table operational-review-table" style={{ fontSize: 12, width: '100%', minWidth: 650 }}>
                   <thead>
                     <tr>
                       <th>{t('operational.review.feeder')}</th>

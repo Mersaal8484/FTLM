@@ -153,7 +153,37 @@ public sealed class OperationalCaptureService(
             }
         }
 
-        return Result<PreviousMeterReadingsDto>.Success(new PreviousMeterReadingsDto(readings, latestTankReadings, tankBalances));
+        var dailyClosingStatuses = candidates
+            .Where(x => x.Kind == MeterReadingKind.DailyClosing)
+            .GroupBy(x => (x.SubjectType, x.SubjectId, x.BusinessDate))
+            .Select(g => g.First())
+            .Select(x => new DailyClosingStatusDto(x.SubjectType, x.SubjectId, x.BusinessDate, x.Status))
+            .ToList();
+
+        if (feederIds.Count > 0)
+        {
+            var feederDailyLoadStatuses = await db.FeederLoadReadings.AsNoTracking()
+                .Where(x => feederIds.Contains(x.FeederId)
+                    && x.DeletedAt == null
+                    && x.Status != OperationalReadingStatus.Voided
+                    && x.Status != OperationalReadingStatus.Rejected
+                    && x.OperationalSubmission.MeterReadings.Any(m => m.Kind == MeterReadingKind.DailyClosing && m.DeletedAt == null))
+                .OrderByDescending(x => x.CapturedAtUtc).ThenByDescending(x => x.Id)
+                .Select(x => new { x.FeederId, x.BusinessDate, x.Status })
+                .ToListAsync(cancellationToken);
+
+            var existingKeys = dailyClosingStatuses
+                .Select(x => (x.SubjectType, x.SubjectId, x.BusinessDate))
+                .ToHashSet();
+            foreach (var item in feederDailyLoadStatuses)
+            {
+                var key = (MeterReadingSubjectType.FeederEnergySent, item.FeederId, item.BusinessDate);
+                if (existingKeys.Add(key))
+                    dailyClosingStatuses.Add(new DailyClosingStatusDto(key.Item1, key.Item2, key.Item3, item.Status));
+            }
+        }
+
+        return Result<PreviousMeterReadingsDto>.Success(new PreviousMeterReadingsDto(readings, latestTankReadings, tankBalances, dailyClosingStatuses));
     }
 
     public async Task<Result<OperationalSubmissionDto>> SubmitAsync(SubmitOperationalCaptureDto dto, int userId, CancellationToken cancellationToken = default)
@@ -214,6 +244,12 @@ public sealed class OperationalCaptureService(
                 return Result<OperationalSubmissionDto>.Failure(dailyTankCoverageError);
             }
             var (newDto, duplicateLines) = await ExcludeKnownClientLinesAsync(dto, cancellationToken);
+            var dailyClosingLockError = await ValidateDailyClosingAvailabilityAsync(newDto, timeZone, now, cancellationToken);
+            if (dailyClosingLockError is not null)
+            {
+                await idempotency.CompleteAsync(dto.ClientRequestId, 400, null, userId, cancellationToken);
+                return Result<OperationalSubmissionDto>.Failure(dailyClosingLockError);
+            }
             var (captureDto, duplicateTimeLines) = await ExcludeDuplicateTimesAsync(newDto, now, cancellationToken);
             duplicateLines = duplicateLines.Concat(duplicateTimeLines).ToList();
             var (validatedDto, rejectedLines) = await ExcludeRejectedLinesAsync(captureDto, userId, site.Id, now, cancellationToken);
@@ -637,6 +673,18 @@ public sealed class OperationalCaptureService(
                 cancellationToken);
             if (dailyTankCoverageError is not null)
                 return dailyTankCoverageError;
+
+            if (dto.MeterReadings.Any(x => x.Kind == MeterReadingKind.DailyClosing))
+            {
+                var stationId = await db.SubStations.AsNoTracking()
+                    .Where(x => x.Id == siteId)
+                    .Select(x => x.StationId)
+                    .FirstOrDefaultAsync(cancellationToken);
+                var timeZone = stationId > 0 ? await GetStationTimeZoneAsync(stationId, cancellationToken) : TimeZoneInfo.Utc;
+                var dailyClosingLockError = await ValidateDailyClosingAvailabilityAsync(dto, timeZone, now, cancellationToken);
+                if (dailyClosingLockError is not null)
+                    return dailyClosingLockError;
+            }
         }
 
         if (dto.GeneratorReadings.GroupBy(x => new { x.GeneratorId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1) || dto.TankLevelReadings.GroupBy(x => new { x.FuelTankId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1) || dto.FeederLoadReadings.GroupBy(x => new { x.FeederId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1) || dto.MeterReadings.GroupBy(x => new { x.SubjectType, x.SubjectId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1))
@@ -725,6 +773,94 @@ public sealed class OperationalCaptureService(
             .Select(x => x.Name)
             .ToListAsync(cancellationToken);
         return $"GENERATOR_DAILY_TANK_READING_REQUIRED: {string.Join(", ", missingNames)}";
+    }
+
+    private async Task<string?> ValidateDailyClosingAvailabilityAsync(
+        SubmitOperationalCaptureDto dto,
+        TimeZoneInfo timeZone,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var dailyMeterLines = dto.MeterReadings
+            .Where(x => x.Kind == MeterReadingKind.DailyClosing)
+            .Select(x =>
+            {
+                var captured = ResolveCapturedAt(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc, dto.SubmissionCapturedAtUtc, now);
+                var businessDate = x.BusinessDate ?? BusinessDate(captured, timeZone);
+                return (x.SubjectType, x.SubjectId, BusinessDate: businessDate);
+            })
+            .ToList();
+
+        if (dailyMeterLines.Count == 0)
+            return null;
+
+        var feederMeterDates = dailyMeterLines
+            .Where(x => x.SubjectType == MeterReadingSubjectType.FeederEnergySent)
+            .GroupBy(x => x.SubjectId)
+            .ToDictionary(g => g.Key, g => g.First().BusinessDate);
+
+        var dailyLines = dailyMeterLines
+            .Concat(dto.FeederLoadReadings.Select(x =>
+            {
+                var captured = ResolveCapturedAt(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc, dto.SubmissionCapturedAtUtc, now);
+                var businessDate = feederMeterDates.TryGetValue(x.FeederId, out var meterDate)
+                    ? meterDate
+                    : BusinessDate(captured, timeZone);
+                return (SubjectType: MeterReadingSubjectType.FeederEnergySent, SubjectId: x.FeederId, BusinessDate: businessDate);
+            }))
+            .Distinct()
+            .ToList();
+
+        var subjectTypes = dailyLines.Select(x => x.SubjectType).Distinct().ToList();
+        var subjectIds = dailyLines.Select(x => x.SubjectId).Distinct().ToList();
+        var dates = dailyLines.Select(x => x.BusinessDate).Distinct().ToList();
+
+        var blocking = await db.MeterReadings.AsNoTracking()
+            .Where(x => x.Kind == MeterReadingKind.DailyClosing
+                && x.DeletedAt == null
+                && x.Status != OperationalReadingStatus.Rejected
+                && x.Status != OperationalReadingStatus.Voided
+                && subjectTypes.Contains(x.SubjectType)
+                && subjectIds.Contains(x.SubjectId)
+                && dates.Contains(x.BusinessDate))
+            .Select(x => new { x.SubjectType, x.SubjectId, x.BusinessDate, x.Status })
+            .ToListAsync(cancellationToken);
+
+        if (subjectTypes.Contains(MeterReadingSubjectType.FeederEnergySent))
+        {
+            var feederIds = dailyLines
+                .Where(x => x.SubjectType == MeterReadingSubjectType.FeederEnergySent)
+                .Select(x => x.SubjectId)
+                .Distinct()
+                .ToList();
+            var blockingFeederLoads = await db.FeederLoadReadings.AsNoTracking()
+                .Where(x => x.DeletedAt == null
+                    && x.Status != OperationalReadingStatus.Rejected
+                    && x.Status != OperationalReadingStatus.Voided
+                    && feederIds.Contains(x.FeederId)
+                    && dates.Contains(x.BusinessDate)
+                    && x.OperationalSubmission.MeterReadings.Any(m => m.Kind == MeterReadingKind.DailyClosing && m.DeletedAt == null))
+                .Select(x => new { SubjectType = MeterReadingSubjectType.FeederEnergySent, SubjectId = x.FeederId, x.BusinessDate, x.Status })
+                .ToListAsync(cancellationToken);
+
+            blocking.AddRange(blockingFeederLoads);
+        }
+
+        foreach (var line in dailyLines)
+        {
+            var match = blocking.FirstOrDefault(x =>
+                x.SubjectType == line.SubjectType &&
+                x.SubjectId == line.SubjectId &&
+                x.BusinessDate == line.BusinessDate);
+            if (match is null)
+                continue;
+
+            return match.Status is OperationalReadingStatus.Pending or OperationalReadingStatus.AwaitingPhoto
+                ? $"DAILY_CLOSING_PENDING_APPROVAL:{line.BusinessDate:yyyy-MM-dd}"
+                : $"DAILY_CLOSING_ALREADY_APPROVED:{line.BusinessDate:yyyy-MM-dd}";
+        }
+
+        return null;
     }
 
     private async Task<(SubmitOperationalCaptureDto Dto, IReadOnlyList<OperationalLineResultDto> Duplicates)> ExcludeKnownClientLinesAsync(SubmitOperationalCaptureDto dto, CancellationToken cancellationToken)

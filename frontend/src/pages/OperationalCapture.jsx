@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, CheckCircle2, ClipboardList, Droplets, Gauge, Plus, Send, Trash2, Zap, Sun } from 'lucide-react';
+import { AlertCircle, Camera, CheckCircle2, ClipboardList, Droplets, Gauge, Plus, Send, Trash2, Zap, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import client from '../api/client';
@@ -10,7 +10,29 @@ import CommercialCaptureHub from './CommercialCaptureHub';
 
 const isoNow = () => new Date().toISOString().slice(0, 16);
 const decimal = (value) => (value === '' || value == null ? null : Number(value));
-const readApiError = (err, fallback) => {
+const normalizeDailyClosingSubjectKind = (subjectType) => {
+  if (subjectType === 0 || subjectType === 1 || subjectType === 'GeneratorEnergyProduced' || subjectType === 'GeneratorRunningHours') return 'generator';
+  if (subjectType === 2 || subjectType === 'FeederEnergySent') return 'feeder';
+  if (subjectType === 3 || subjectType === 'SolarEnergyProduced') return 'solar';
+  return null;
+};
+const isPendingDailyClosingStatus = (status) =>
+  status === 0 || status === 'Pending' || status === 5 || status === 'AwaitingPhoto';
+const isApprovedDailyClosingStatus = (status) =>
+  status === 1 || status === 'Approved' || status === 3 || status === 'Recorded';
+const translateApiErrorCode = (raw, t) => {
+  if (typeof raw !== 'string') return null;
+  if (raw.startsWith('DAILY_CLOSING_PENDING_APPROVAL:')) {
+    const date = raw.slice('DAILY_CLOSING_PENDING_APPROVAL:'.length).trim();
+    return t('operational.commercialCapture.dailyClosingPendingLock', { date });
+  }
+  if (raw.startsWith('DAILY_CLOSING_ALREADY_APPROVED:')) {
+    const date = raw.slice('DAILY_CLOSING_ALREADY_APPROVED:'.length).trim();
+    return t('operational.commercialCapture.dailyClosingApprovedLock', { date });
+  }
+  return null;
+};
+const readApiError = (err, fallback, t) => {
   const data = err?.response?.data;
   const raw = (typeof data === 'string' && data.trim())
     || data?.detail
@@ -21,7 +43,8 @@ const readApiError = (err, fallback) => {
     || data?.Message
     || data?.title;
   if (typeof raw === 'string' && raw.trim()) {
-    return raw.replace(/\s*\(Parameter '[^']+'\)\.?$/, '').trim();
+    const clean = raw.replace(/\s*\(Parameter '[^']+'\)\.?$/, '').trim();
+    return (t && translateApiErrorCode(clean, t)) || clean;
   }
   return fallback;
 };
@@ -98,6 +121,7 @@ export default function OperationalCapture() {
   const [previousReadings, setPreviousReadings] = useState([]);
   const [previousTankReadings, setPreviousTankReadings] = useState([]);
   const [previousTankBalances, setPreviousTankBalances] = useState([]);
+  const [dailyClosingStatuses, setDailyClosingStatuses] = useState([]);
   const [tankConversions, setTankConversions] = useState({});
   const [fuelTanks, setFuelTanks] = useState(null);
   const [captureKind, setCaptureKind] = useState('periodic');
@@ -222,14 +246,15 @@ export default function OperationalCapture() {
   }, [isCommercial, tankLevelSignature, fuelTanks]);
   const site = useMemo(() => references.find((x) => x.subStationId === Number(siteId)), [references, siteId]);
   useEffect(() => {
-    if (!siteId) { setPreviousReadings([]); setPreviousTankReadings([]); setPreviousTankBalances([]); return; }
+    if (!siteId) { setPreviousReadings([]); setPreviousTankReadings([]); setPreviousTankBalances([]); setDailyClosingStatuses([]); return; }
     client.get('/api/operational-captures/previous-readings', { params: { subStationId: siteId } })
       .then((response) => {
         setPreviousReadings(response.data?.readings || []);
         setPreviousTankReadings(response.data?.tankReadings || []);
         setPreviousTankBalances(response.data?.tankBalances || []);
+        setDailyClosingStatuses(response.data?.dailyClosingStatuses || []);
       })
-      .catch(() => { setPreviousReadings([]); setPreviousTankReadings([]); setPreviousTankBalances([]); });
+      .catch(() => { setPreviousReadings([]); setPreviousTankReadings([]); setPreviousTankBalances([]); setDailyClosingStatuses([]); });
   }, [siteId]);
 
   const add = (kind) => {
@@ -362,8 +387,39 @@ export default function OperationalCapture() {
       : [];
     return { produced, producedGen, producedSolar, sent, unexplained: produced - sent, tankSummaries };
   }, [captureKind, lines, previousReadings, previousTankBalances, previousTankReadings, tankConversions, isCommercial, fuelTanks, site]);
+  const dailyClosingLock = useMemo(() => {
+    if (captureKind !== 'dailyClosing' || !businessDate) return null;
+    const activeSubjects = new Set();
+    for (const line of lines) {
+      if (line.kind === 'generator' || line.kind === 'feeder' || line.kind === 'solar') {
+        activeSubjects.add(`${line.kind}:${Number(line.subjectId)}`);
+      }
+    }
+    if (isDailyGeneratorCommercial && Number.isFinite(requestedGeneratorId) && requestedGeneratorId > 0) {
+      activeSubjects.add(`generator:${requestedGeneratorId}`);
+    }
+    if (activeSubjects.size === 0) return null;
+    const match = dailyClosingStatuses.find((entry) => {
+      if (entry.businessDate !== businessDate) return false;
+      const subjectKind = normalizeDailyClosingSubjectKind(entry.subjectType);
+      if (!subjectKind || !activeSubjects.has(`${subjectKind}:${Number(entry.subjectId)}`)) return false;
+      return isPendingDailyClosingStatus(entry.status) || isApprovedDailyClosingStatus(entry.status);
+    });
+    if (!match) return null;
+    if (isPendingDailyClosingStatus(match.status)) {
+      return {
+        type: 'pending',
+        message: t('operational.commercialCapture.dailyClosingPendingLock', { date: businessDate }),
+      };
+    }
+    return {
+      type: 'approved',
+      message: t('operational.commercialCapture.dailyClosingApprovedLock', { date: businessDate }),
+    };
+  }, [captureKind, businessDate, lines, dailyClosingStatuses, isDailyGeneratorCommercial, requestedGeneratorId, t]);
   const submit = async () => {
     if (!site || lines.length === 0) return;
+    if (dailyClosingLock) { window.alert(dailyClosingLock.message); return; }
     // This control is rendered inside the generator card, not a native form.
     // Enforce it before building the payload so a daily closing can never be
     // saved without the tank level that determines fuel consumption.
@@ -421,11 +477,14 @@ export default function OperationalCapture() {
     }
     const clientRequestId = clientRequestIdRef.current || crypto.randomUUID();
     clientRequestIdRef.current = clientRequestId;
+    const selectedDailyTankId = isDailyGeneratorCommercial
+      ? Number(lines.find((line) => line.kind === 'tank')?.subjectId) || null
+      : null;
     const payload = { clientRequestId, subStationId: site.subStationId, submissionCapturedAtUtc: new Date(submissionTime).toISOString(), clientSentAtUtc: clientSentAt, isOfflineQueue: false, generatorReadings: [], tankLevelReadings: [], feederLoadReadings: [], meterReadings: [] };
     for (const line of lines) {
       const capturedAtUtc = line.capturedAt ? new Date(line.capturedAt).toISOString() : new Date(submissionTime).toISOString();
       if (line.kind === 'generator') {
-        payload.generatorReadings.push({ generatorId: line.subjectId, clientLineId: line.clientLineId, capturedAtUtc, photoAttachmentIds: line.photoAttachmentIds, isRunning: line.isRunning, lineVoltageVolts: decimal(line.values.voltage), currentAmps: decimal(line.values.current), waterTemperatureCelsius: decimal(line.values.waterTemp), oilPressure: decimal(line.values.oilPressure), oilTemperatureCelsius: decimal(line.values.oilTemp), activeLoadKw: decimal(line.values.activeKw), apparentLoadKva: decimal(line.values.apparentKva), reactiveLoadKvar: decimal(line.values.reactiveKvar), frequencyHz: decimal(line.values.frequency), oilAddedLitres: isCommercial ? (decimal(line.values.oilAdded) ?? 0) : decimal(line.values.oilAdded), oilId: line.values.oilId ? Number(line.values.oilId) : null, powerFactor: decimal(line.values.powerFactor), peakLoadKw: decimal(line.values.peakKw), airPressureBar: decimal(line.values.airPressure) });
+        payload.generatorReadings.push({ generatorId: line.subjectId, clientLineId: line.clientLineId, capturedAtUtc, photoAttachmentIds: line.photoAttachmentIds, isRunning: line.isRunning, lineVoltageVolts: decimal(line.values.voltage), currentAmps: decimal(line.values.current), waterTemperatureCelsius: decimal(line.values.waterTemp), oilPressure: decimal(line.values.oilPressure), oilTemperatureCelsius: decimal(line.values.oilTemp), activeLoadKw: decimal(line.values.activeKw), apparentLoadKva: decimal(line.values.apparentKva), reactiveLoadKvar: decimal(line.values.reactiveKvar), frequencyHz: decimal(line.values.frequency), oilAddedLitres: isCommercial ? (decimal(line.values.oilAdded) ?? 0) : decimal(line.values.oilAdded), oilId: line.values.oilId ? Number(line.values.oilId) : null, powerFactor: decimal(line.values.powerFactor), peakLoadKw: decimal(line.values.peakKw), airPressureBar: decimal(line.values.airPressure), dailyTankId: selectedDailyTankId });
         for (const counter of [{ key: 'energyRaw', subjectType: 0 }, { key: 'hoursRaw', subjectType: 1 }]) {
           if (line.values[counter.key] !== '' && line.values[counter.key] != null) payload.meterReadings.push({ subjectType: counter.subjectType, subjectId: line.subjectId, meterId: site.generators.find(generator => generator.id === line.subjectId)?.meterId || null, kind: captureKind === 'dailyClosing' ? 1 : 0, clientLineId: crypto.randomUUID(), businessDate: captureKind === 'dailyClosing' ? businessDate : null, capturedAtUtc, photoAttachmentIds: line.photoAttachmentIds, rawValue: decimal(line.values[counter.key]), multiplierSnapshot: 1, isMeterReset: Boolean(line.values[`${counter.key}Reset`]), resetNote: line.values[`${counter.key}ResetNote`] || null });
         }
@@ -462,7 +521,7 @@ export default function OperationalCapture() {
       const rejectedReasons = [...new Set(
         (response?.data?.lines || [])
           .filter((item) => item.outcome === 'rejected' && item.reason)
-          .map((item) => item.reason)
+          .map((item) => translateApiErrorCode(item.reason, t) || item.reason)
       )];
       clientRequestIdRef.current = null;
       setLines([]);
@@ -474,7 +533,7 @@ export default function OperationalCapture() {
       // failure), so the corrected draft needs a new key. Keep the key only when
       // the response may have been lost and a replay is required.
       if (error?.response) clientRequestIdRef.current = null;
-      window.alert(readApiError(error, t('operational.capture.failed')));
+      window.alert(readApiError(error, t('operational.capture.failed'), t));
     }
     finally { setSubmitting(false); }
   };
@@ -534,6 +593,7 @@ export default function OperationalCapture() {
     {!isCommercial && <label className="capture-site">{t('operational.capture.site')}<select value={siteId} onChange={(e) => { setSiteId(e.target.value); setLines([]); }}><option value="">{t('operational.capture.chooseSite')}</option>{references.map((item) => <option key={item.subStationId} value={item.subStationId}>{item.name} ({item.code})</option>)}</select></label>}
     {site && !isFocusedCommercial && <div className="ft-tabs" style={{ marginBottom: 16 }}><button type="button" className={`ft-tab ${captureKind === 'periodic' ? 'active' : ''}`} onClick={() => setCaptureKind('periodic')}>{isCommercial ? t('operational.commercialCapture.hourlyTab') : t('operational.capture.periodicRound')}</button><button type="button" className={`ft-tab ${captureKind === 'dailyClosing' ? 'active' : ''}`} onClick={() => setCaptureKind('dailyClosing')}>{t('operational.capture.dailyClosing')}</button></div>}
     {site && captureKind === 'dailyClosing' && <label className="capture-site">{t('operational.capture.businessDate')}<input type="date" value={businessDate} onChange={(event) => setBusinessDate(event.target.value)} /></label>}
+    {dailyClosingLock && <div className="form-error" role="alert"><AlertCircle size={15} /><span>{dailyClosingLock.message}</span></div>}
     {site && <label className="capture-site">{t('operational.capture.capturedAt')}<input type="datetime-local" value={submissionTime} onChange={(e) => setSubmissionTime(e.target.value)} /></label>}
     {site && <>{!isFocusedCommercial && <div className="capture-adds">
       <button onClick={() => add('generator')} type="button"><Zap />{t('operational.capture.generator')}</button>
@@ -642,6 +702,6 @@ export default function OperationalCapture() {
         ))}
         <small>{t('operational.capture.previewUntilApproval')}</small>
       </aside>}
-      <button type="button" className="capture-submit" disabled={submitting || lines.length === 0} onClick={submit}><Send size={20} />{submitting ? t('operational.capture.submitting') : t('operational.capture.submit')}</button></>}
+      <button type="button" className="capture-submit" disabled={submitting || lines.length === 0 || Boolean(dailyClosingLock)} onClick={submit}><Send size={20} />{submitting ? t('operational.capture.submitting') : t('operational.capture.submit')}</button></>}
   </section>;
 }

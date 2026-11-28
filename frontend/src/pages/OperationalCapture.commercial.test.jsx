@@ -385,3 +385,49 @@ test('daily-generator uploads separate photos for generator screen and daily tan
   blobSpy.mockRestore();
   URL.createObjectURL = origCreateObjectUrl;
 });
+
+test('locks daily closing when today is pending, unlocks for a different date, and never locks hourly capture', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  useCommercialMode.mockReturnValue({ isCommercial: true, isCommercialMode: true, modeResolved: true });
+  client.get.mockImplementation(async (url) => {
+    if (url === '/api/operational-captures/references') return { data: [site] };
+    if (url === '/api/operational-captures/previous-readings') {
+      return {
+        data: {
+          readings: [],
+          tankReadings: [],
+          tankBalances: [],
+          dailyClosingStatuses: [{ subjectType: 0, subjectId: 11, businessDate: today, status: 0 }],
+        },
+      };
+    }
+    if (url === '/api/fuel-tanks') return { data: [{ id: 31, name: 'Daily tank', tankRole: 2, generatorId: 11, maxLevelCm: 100, calibrationMode: 1, litresPerCm: 10 }] };
+    return { data: [] };
+  });
+
+  const { container, unmount } = render(
+    <MemoryRouter initialEntries={['/operations/capture?kind=daily-generator&generatorId=11&tankId=31']}>
+      <OperationalCapture />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(/pending review|بانتظار الاعتماد/i);
+  expect(screen.getByRole('button', { name: /Submit|إرسال/i })).toBeDisabled();
+
+  const dateInput = container.querySelector('input[type="date"]');
+  fireEvent.change(dateInput, { target: { value: '2026-01-15' } });
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(screen.getByRole('button', { name: /Submit|إرسال/i })).not.toBeDisabled();
+
+  unmount();
+
+  render(
+    <MemoryRouter initialEntries={['/operations/capture?kind=hourly-generator&generatorId=11']}>
+      <OperationalCapture />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('Selected generator')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: /Submit|إرسال/i })).not.toBeDisabled();
+});

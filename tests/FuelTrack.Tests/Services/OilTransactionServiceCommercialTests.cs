@@ -154,7 +154,26 @@ public sealed class OilTransactionServiceCommercialTests : IDisposable
         var created = await oilService.AddToGeneratorAsync(new FuelTrack.Application.DTOs.Oils.AddToGeneratorDto(generator.Id, oil.Id, 20, "top-up"), 1);
 
         Assert.False(created.IsApproved);
+        Assert.Equal(generator.Id, (await _db.OilTransactions.SingleAsync(x => x.Id == created.Id)).GeneratorId);
         Assert.Equal(500m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+
+        var otherGenTx = new OilTransaction
+        {
+            SubStationId = 1,
+            GeneratorId = 99,
+            OilLookupId = 300,
+            TransactionTypeLookupId = consumptionLookup.Id,
+            QuantityLiters = 7,
+            TransactionDate = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        _db.OilTransactions.Add(otherGenTx);
+        await _db.SaveChangesAsync();
+
+        var gen1History = await txService.GetByGeneratorAsync(generator.Id);
+        var item = Assert.Single(gen1History);
+        Assert.Equal(created.Id, item.Id);
 
         await txService.RejectAsync(created.Id, 1, "rejected");
         Assert.Equal(500m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);

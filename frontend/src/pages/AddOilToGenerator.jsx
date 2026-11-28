@@ -233,11 +233,18 @@ function AddOilToGenerator({ lang }) {
                         <th>{ar ? 'التاريخ' : 'Date'}</th>
                         <th>{ar ? 'نوع الزيت' : 'Oil Type'}</th>
                         <th>{ar ? 'الكمية' : 'Qty (L)'}</th>
+                        {(isCommercial || isCommercialMode) && <th>{ar ? 'الحالة' : 'Status'}</th>}
                         <th>{ar ? 'ملاحظات' : 'Notes'}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {transactions.map(tx => (
+                      {transactions.map(tx => {
+                        const txStatus = tx.isApproved
+                          ? { color: 'var(--success)', label: ar ? 'معتمد' : 'Approved' }
+                          : tx.approvedAt
+                            ? { color: 'var(--danger)', label: ar ? 'مرفوض' : 'Rejected' }
+                            : { color: 'var(--warning)', label: ar ? 'قيد المراجعة' : 'Pending' };
+                        return (
                         <tr key={tx.id}>
                           <td style={{ color: 'var(--text-muted)', fontSize: 12, whiteSpace: 'nowrap' }}>
                             {formatDate(tx.transactionDate)}
@@ -245,18 +252,35 @@ function AddOilToGenerator({ lang }) {
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               <Droplet size={12} style={{ color: 'var(--warning)', flexShrink: 0 }} />
-                              <span style={{ fontWeight: 500 }}>{tx.oilName || '—'}</span>
+                              <span style={{ fontWeight: 500 }}>{tx.oilLookupName || tx.oilName || '—'}</span>
                             </div>
                           </td>
                           <td>
                             <span style={{ fontWeight: 700, color: 'var(--warning)' }}>{tx.quantityLiters}</span>
                             <span style={{ fontSize: 11, color: 'var(--text-muted)', marginInlineStart: 3 }}>{ar ? 'لتر' : 'L'}</span>
                           </td>
+                          {(isCommercial || isCommercialMode) && (
+                            <td>
+                              <span style={{
+                                background: `${txStatus.color}22`,
+                                color: txStatus.color,
+                                border: `1px solid ${txStatus.color}`,
+                                borderRadius: 6,
+                                padding: '2px 8px',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                whiteSpace: 'nowrap',
+                              }}>
+                                {txStatus.label}
+                              </span>
+                            </td>
+                          )}
                           <td style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-                            {tx.reference || '—'}
+                            {tx.notes || tx.reference || '—'}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

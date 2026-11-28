@@ -371,7 +371,8 @@ public class OilTransactionService : IOilTransactionService
             .Include(t => t.ApprovedBy)
             .Include(t => t.SourceSubStation)
             .Include(t => t.DestinationSubStation)
-            .Where(t => t.SubStationId == generator.SubStationId)
+            .Where(t => t.SubStationId == generator.SubStationId
+                        && (t.GeneratorId == null || t.GeneratorId == generatorId))
             .OrderByDescending(t => t.TransactionDate)
             .Select(t => MapToList(t))
             .ToListAsync();

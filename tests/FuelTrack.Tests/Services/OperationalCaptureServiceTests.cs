@@ -482,6 +482,103 @@ public sealed class OperationalCaptureServiceTests
         Assert.Equal("Linear Daily", historyTank.FuelTankName);
     }
 
+    [Fact]
+    public async Task SubmitAsync_PendingDailyClosingBlocksSameDateUntilRejected_AllowsOtherDatesAndHourly()
+    {
+        await using var db = CreateDatabase();
+        var fixture = await SeedAsync(db);
+        var tankAttachment = new Attachment { StorageKey = "tank-lock.jpg", OriginalFileName = "tank-lock.jpg", ContentType = "image/jpeg", ByteSize = 5, Sha256 = "c", CreatedBy = fixture.UserId, UpdatedBy = fixture.UserId, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+        var dailyTank = new FuelTank
+        {
+            SubStationId = fixture.SiteId,
+            FuelLookupId = 1,
+            Name = "PER-01 Tank",
+            Code = "DT-G-LOCK",
+            CapacityLiters = 1000,
+            TankRole = FuelTrack.Domain.Enums.TankRole.Daily,
+            GeneratorId = fixture.GeneratorId,
+            CalibrationMode = FuelTrack.Domain.Enums.TankCalibrationMode.LitresPerCm,
+            LitresPerCm = 10m,
+            IsActive = true,
+        };
+        db.AddRange(tankAttachment, dailyTank);
+        await db.SaveChangesAsync();
+
+        var commercial = new Mock<ICommercialStationModeService>();
+        commercial.Setup(x => x.IsCommercialModeAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        commercial.Setup(x => x.GetScopeAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CommercialStationScope(1, 10, fixture.SiteId));
+        var service = new OperationalCaptureService(db, new SiteScope(), new CurrentUser(), new IdempotencyService(db), Mock.Of<IFuelLoadSafetyService>(), commercial.Object);
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var otherDay = today.AddDays(-1);
+
+        SubmitOperationalCaptureDto CreateDailyDto(DateTime capturedAt, DateOnly businessDate) => new(
+            Guid.NewGuid(),
+            fixture.SiteId,
+            [new GeneratorCaptureLineDto(fixture.GeneratorId, capturedAt, [fixture.AttachmentId], false, null, null, null, null, null, null, null, null, null, null, null, Guid.NewGuid())],
+            [new TankLevelCaptureLineDto(dailyTank.Id, capturedAt, [tankAttachment.Id], 25m, Guid.NewGuid())],
+            [],
+            [
+                new MeterCaptureLineDto(FuelTrack.Domain.Enums.MeterReadingSubjectType.GeneratorEnergyProduced, fixture.GeneratorId, null, FuelTrack.Domain.Enums.MeterReadingKind.DailyClosing, capturedAt, [fixture.AttachmentId], 7500m, 1m, false, null, Guid.NewGuid(), businessDate),
+                new MeterCaptureLineDto(FuelTrack.Domain.Enums.MeterReadingSubjectType.GeneratorRunningHours, fixture.GeneratorId, null, FuelTrack.Domain.Enums.MeterReadingKind.DailyClosing, capturedAt, [fixture.AttachmentId], 224m, 1m, false, null, Guid.NewGuid(), businessDate),
+            ]);
+
+        var t1 = DateTime.UtcNow.AddMinutes(-15);
+        var first = await service.SubmitAsync(CreateDailyDto(t1, today), fixture.UserId);
+        Assert.True(first.IsSuccess, first.Error);
+
+        var prev = await service.GetPreviousReadingsAsync(fixture.SiteId, fixture.UserId);
+        Assert.True(prev.IsSuccess);
+        Assert.Contains(prev.Value!.DailyClosingStatuses!, s =>
+            s.SubjectId == fixture.GeneratorId &&
+            s.BusinessDate == today &&
+            s.Status == FuelTrack.Domain.Enums.OperationalReadingStatus.Pending);
+
+        // Same subject + same business date is blocked while Pending.
+        var duplicateSameDay = await service.SubmitAsync(CreateDailyDto(t1.AddMinutes(2), today), fixture.UserId);
+        Assert.False(duplicateSameDay.IsSuccess);
+        Assert.StartsWith($"DAILY_CLOSING_PENDING_APPROVAL:{today:yyyy-MM-dd}", duplicateSameDay.Error);
+
+        // Hourly (Periodic) reading on the same generator and day is NEVER blocked.
+        var hourlyDto = CreateGeneratorCapture(fixture, t1.AddMinutes(3)) with
+        {
+            MeterReadings =
+            [
+                new MeterCaptureLineDto(FuelTrack.Domain.Enums.MeterReadingSubjectType.GeneratorEnergyProduced, fixture.GeneratorId, null, FuelTrack.Domain.Enums.MeterReadingKind.Periodic, t1.AddMinutes(3), [fixture.AttachmentId], 7505m, 1m, false, null, Guid.NewGuid()),
+            ]
+        };
+        var hourlyResult = await service.SubmitAsync(hourlyDto, fixture.UserId);
+        Assert.True(hourlyResult.IsSuccess, hourlyResult.Error);
+
+        // Different business date is allowed even while today's daily closing is pending.
+        var otherDayResult = await service.SubmitAsync(CreateDailyDto(t1.AddMinutes(4), otherDay), fixture.UserId);
+        Assert.True(otherDayResult.IsSuccess, otherDayResult.Error);
+
+        // Rejecting today's daily closing unlocks re-entry for today.
+        var todayPendingRows = await db.MeterReadings
+            .Where(x => x.Kind == FuelTrack.Domain.Enums.MeterReadingKind.DailyClosing && x.BusinessDate == today)
+            .ToListAsync();
+        foreach (var row in todayPendingRows)
+            row.Status = FuelTrack.Domain.Enums.OperationalReadingStatus.Rejected;
+        await db.SaveChangesAsync();
+
+        var resubmitSameDay = await service.SubmitAsync(CreateDailyDto(t1.AddMinutes(6), today), fixture.UserId);
+        Assert.True(resubmitSameDay.IsSuccess, resubmitSameDay.Error);
+
+        // Approving locks the business date with DAILY_CLOSING_ALREADY_APPROVED.
+        var todayNewRows = await db.MeterReadings
+            .Where(x => x.Kind == FuelTrack.Domain.Enums.MeterReadingKind.DailyClosing && x.BusinessDate == today && x.Status == FuelTrack.Domain.Enums.OperationalReadingStatus.Pending)
+            .ToListAsync();
+        foreach (var row in todayNewRows)
+            row.Status = FuelTrack.Domain.Enums.OperationalReadingStatus.Approved;
+        await db.SaveChangesAsync();
+
+        var approvedDuplicate = await service.SubmitAsync(CreateDailyDto(t1.AddMinutes(8), today), fixture.UserId);
+        Assert.False(approvedDuplicate.IsSuccess);
+        Assert.StartsWith($"DAILY_CLOSING_ALREADY_APPROVED:{today:yyyy-MM-dd}", approvedDuplicate.Error);
+    }
+
     private static OperationalCaptureService CreateService(FuelTrackDbContext db) =>
         new(db, new SiteScope(), new CurrentUser(), new IdempotencyService(db), Mock.Of<IFuelLoadSafetyService>());
 
