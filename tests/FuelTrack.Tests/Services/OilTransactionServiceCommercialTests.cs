@@ -135,4 +135,51 @@ public sealed class OilTransactionServiceCommercialTests : IDisposable
         Assert.Single(list);
         Assert.Equal(1, list[0].SubStationId);
     }
+
+    [Fact]
+    public async Task AddToGenerator_CommercialMode_DeductsStockOnlyAfterApproval()
+    {
+        EnableCommercialMode();
+        var txCat = await _db.LookupCategories.FindAsync(100);
+        var consumptionLookup = new Lookup { Id = 206, CategoryId = 100, Category = txCat!, Code = "Consumption", Name = "\u0627\u0633\u062a\u0647\u0644\u0627\u0643", IsActive = true };
+        var generator = new Generator { Id = 1, SubStationId = 1, Name = "PER-01", SerialNumber = "SN-1", IsActive = true };
+        var oil = new Oil { Id = 1, SubStationId = 1, StationId = 1, OilLookupId = 300, CurrentStock = 500m, MinStock = 50m, IsActive = true };
+        _db.AddRange(consumptionLookup, generator, oil);
+        await _db.SaveChangesAsync();
+
+        var commercialMode = new CommercialStationModeService(_db);
+        var oilService = new OilService(_db, new StubUserScopeFilterService(), new StubCurrentUserService(), commercialMode);
+        var txService = new OilTransactionService(_db, new StubUserScopeFilterService(), new StubCurrentUserService(), commercialMode, new Mock<IAttachmentService>().Object);
+
+        var created = await oilService.AddToGeneratorAsync(new FuelTrack.Application.DTOs.Oils.AddToGeneratorDto(generator.Id, oil.Id, 20, "top-up"), 1);
+
+        Assert.False(created.IsApproved);
+        Assert.Equal(500m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+
+        await txService.RejectAsync(created.Id, 1, "rejected");
+        Assert.Equal(500m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+
+        var approved = await txService.ApproveAsync(created.Id, 1);
+        Assert.True(approved.IsApproved);
+        Assert.Equal(480m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+
+        await txService.ApproveAsync(created.Id, 1);
+        Assert.Equal(480m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+    }
+
+    [Fact]
+    public async Task AddToGenerator_EnterpriseMode_DeductsStockImmediately()
+    {
+        var generator = new Generator { Id = 2, SubStationId = 1, Name = "GEN-ENT", SerialNumber = "SN-2", IsActive = true };
+        var oil = new Oil { Id = 2, SubStationId = 1, StationId = 1, OilLookupId = 300, CurrentStock = 500m, MinStock = 50m, IsActive = true };
+        _db.AddRange(generator, oil);
+        await _db.SaveChangesAsync();
+
+        var commercialMode = new CommercialStationModeService(_db);
+        var oilService = new OilService(_db, new StubUserScopeFilterService(), new StubCurrentUserService(), commercialMode);
+
+        await oilService.AddToGeneratorAsync(new FuelTrack.Application.DTOs.Oils.AddToGeneratorDto(generator.Id, oil.Id, 20, null), 1);
+
+        Assert.Equal(480m, (await _db.Oils.SingleAsync(x => x.Id == oil.Id)).CurrentStock);
+    }
 }

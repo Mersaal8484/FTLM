@@ -180,6 +180,55 @@ public sealed class OperationalCaptureServiceTests
     }
 
     [Fact]
+    public async Task SubmitAsync_CommercialDailyClosingWithDailyTankAndGenerator_AcceptsAllFourLines()
+    {
+        await using var db = CreateDatabase();
+        var fixture = await SeedAsync(db);
+        var tankAttachment = new Attachment { StorageKey = "tank.jpg", OriginalFileName = "tank.jpg", ContentType = "image/jpeg", ByteSize = 5, Sha256 = "b", CreatedBy = fixture.UserId, UpdatedBy = fixture.UserId, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+        var dailyTank = new FuelTank
+        {
+            SubStationId = fixture.SiteId,
+            FuelLookupId = 1,
+            Name = "PER-01 Tank",
+            Code = "DT-G-1",
+            CapacityLiters = 1000,
+            TankRole = FuelTrack.Domain.Enums.TankRole.Daily,
+            GeneratorId = fixture.GeneratorId,
+            CalibrationMode = FuelTrack.Domain.Enums.TankCalibrationMode.LitresPerCm,
+            LitresPerCm = 10m,
+            IsActive = true,
+        };
+        db.AddRange(tankAttachment, dailyTank);
+        await db.SaveChangesAsync();
+
+        var commercial = new Mock<ICommercialStationModeService>();
+        commercial.Setup(x => x.IsCommercialModeAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        commercial.Setup(x => x.GetScopeAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CommercialStationScope(1, 10, fixture.SiteId));
+        var service = new OperationalCaptureService(db, new SiteScope(), new CurrentUser(), new IdempotencyService(db), Mock.Of<IFuelLoadSafetyService>(), commercial.Object);
+        var capturedAt = DateTime.UtcNow.AddMinutes(-1);
+        var dto = new SubmitOperationalCaptureDto(
+            Guid.NewGuid(),
+            0,
+            [new GeneratorCaptureLineDto(fixture.GeneratorId, capturedAt, [fixture.AttachmentId], false, null, null, null, null, null, null, null, null, null, null, null, Guid.NewGuid())],
+            [new TankLevelCaptureLineDto(dailyTank.Id, capturedAt, [tankAttachment.Id], 25m, Guid.NewGuid())],
+            [],
+            [
+                new MeterCaptureLineDto(FuelTrack.Domain.Enums.MeterReadingSubjectType.GeneratorEnergyProduced, fixture.GeneratorId, null, FuelTrack.Domain.Enums.MeterReadingKind.DailyClosing, capturedAt, [fixture.AttachmentId], 7500m, 1m, false, null, Guid.NewGuid()),
+                new MeterCaptureLineDto(FuelTrack.Domain.Enums.MeterReadingSubjectType.GeneratorRunningHours, fixture.GeneratorId, null, FuelTrack.Domain.Enums.MeterReadingKind.DailyClosing, capturedAt, [fixture.AttachmentId], 224m, 1m, false, null, Guid.NewGuid()),
+            ],
+            IsOfflineQueue: false);
+
+        var result = await service.SubmitAsync(dto, fixture.UserId);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(1, result.Value!.GeneratorReadingCount);
+        Assert.Equal(1, result.Value.TankLevelReadingCount);
+        Assert.Equal(2, result.Value.MeterReadingCount);
+        Assert.DoesNotContain(result.Value.Lines!, l => l.Outcome == "rejected");
+    }
+
+    [Fact]
     public async Task GetPreviousReadingsAsync_ReturnsOnlyTheSiteCounterHistory()
     {
         await using var db = CreateDatabase();

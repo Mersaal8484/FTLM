@@ -276,9 +276,12 @@ public class OilService : IOilService
             _db.OilTransactions.Add(tx);
         }
 
-        oil.CurrentStock -= (decimal)dto.Quantity;
-        oil.UpdatedAt = DateTime.UtcNow;
-        oil.UpdatedBy = userId;
+        if (!isCommercial)
+        {
+            oil.CurrentStock -= (decimal)dto.Quantity;
+            oil.UpdatedAt = DateTime.UtcNow;
+            oil.UpdatedBy = userId;
+        }
 
         await _db.SaveChangesAsync(ct);
 

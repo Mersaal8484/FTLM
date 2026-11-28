@@ -192,6 +192,29 @@ public class OilTransactionService : IOilTransactionService
             ?? throw new KeyNotFoundException($"OilTransaction {id} not found");
 
         await RequireAccessAsync(tx.SubStationId);
+        if (tx.IsApproved)
+            return (await MapToDetailAsync(tx.Id))!;
+
+        var typeCode = await _db.Lookups
+            .Where(l => l.Id == tx.TransactionTypeLookupId)
+            .Select(l => l.Code)
+            .FirstOrDefaultAsync();
+        if (await _commercialMode.IsCommercialModeAsync() && typeCode == OilTransactionTypeCodes.Consumption)
+        {
+            var oil = await _db.Oils.FirstOrDefaultAsync(o =>
+                o.DeletedAt == null && o.SubStationId == tx.SubStationId && o.OilLookupId == tx.OilLookupId);
+            if (oil is not null)
+            {
+                var quantity = (decimal)tx.QuantityLiters;
+                if (oil.CurrentStock < quantity)
+                    throw new InvalidOperationException($"Insufficient oil stock. Available: {oil.CurrentStock}, Requested: {quantity}");
+
+                oil.CurrentStock -= quantity;
+                oil.UpdatedAt = DateTime.UtcNow;
+                oil.UpdatedBy = authorizedBy;
+            }
+        }
+
         tx.IsApproved = true;
         tx.ApprovedById = authorizedBy;
         tx.ApprovedAt = DateTime.UtcNow;

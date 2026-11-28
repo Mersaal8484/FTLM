@@ -535,7 +535,7 @@ public sealed class OperationalCaptureService(
         return Result.Success();
     }
 
-    private async Task<string?> ValidateAsync(SubmitOperationalCaptureDto dto, int userId, int siteId, DateTime now, CancellationToken cancellationToken)
+    private async Task<string?> ValidateAsync(SubmitOperationalCaptureDto dto, int userId, int siteId, DateTime now, CancellationToken cancellationToken, bool validateCommercialDailyTankCoverage = true)
     {
         var allTimes = dto.GeneratorReadings.Select(x => x.CapturedAtOverrideUtc ?? x.CapturedAtUtc).Concat(dto.TankLevelReadings.Select(x => x.CapturedAtOverrideUtc ?? x.CapturedAtUtc)).Concat(dto.FeederLoadReadings.Select(x => x.CapturedAtOverrideUtc ?? x.CapturedAtUtc)).Concat(dto.MeterReadings.Select(x => x.CapturedAtOverrideUtc ?? x.CapturedAtUtc));
         var deviceClockSkewed = dto.ClientSentAtUtc is DateTime clientSent && Math.Abs((now - NormalizeUtc(clientSent)).TotalMinutes) > FutureTolerance.TotalMinutes;
@@ -629,12 +629,15 @@ public sealed class OperationalCaptureService(
             }
         }
 
-        var dailyTankCoverageError = await ValidateCommercialDailyTankCoverageAsync(
-            dto,
-            await _commercialMode.IsCommercialModeAsync(cancellationToken),
-            cancellationToken);
-        if (dailyTankCoverageError is not null)
-            return dailyTankCoverageError;
+        if (validateCommercialDailyTankCoverage)
+        {
+            var dailyTankCoverageError = await ValidateCommercialDailyTankCoverageAsync(
+                dto,
+                await _commercialMode.IsCommercialModeAsync(cancellationToken),
+                cancellationToken);
+            if (dailyTankCoverageError is not null)
+                return dailyTankCoverageError;
+        }
 
         if (dto.GeneratorReadings.GroupBy(x => new { x.GeneratorId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1) || dto.TankLevelReadings.GroupBy(x => new { x.FuelTankId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1) || dto.FeederLoadReadings.GroupBy(x => new { x.FeederId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1) || dto.MeterReadings.GroupBy(x => new { x.SubjectType, x.SubjectId, At = NormalizeUtc(x.CapturedAtOverrideUtc ?? x.CapturedAtUtc) }).Any(x => x.Count() > 1))
             return "A subject may appear only once at the same capture time.";
@@ -699,8 +702,20 @@ public sealed class OperationalCaptureService(
         }
 
         var submittedTankIds = dto.TankLevelReadings.Select(x => x.FuelTankId).ToHashSet();
+        var requestedDailyTankByGenerator = dto.GeneratorReadings
+            .Where(x => x.DailyTankId.HasValue)
+            .GroupBy(x => x.GeneratorId)
+            .ToDictionary(group => group.Key, group => group.Select(x => x.DailyTankId!.Value).Distinct().ToArray());
+
+        var invalidRequestedTank = requestedDailyTankByGenerator.FirstOrDefault(pair =>
+            pair.Value.Length != 1 || !dailyTanks.Any(tank => tank.GeneratorId == pair.Key && tank.Id == pair.Value[0]));
+        if (invalidRequestedTank.Key != 0)
+            return $"GENERATOR_DAILY_TANK_MISMATCH: {invalidRequestedTank.Key}";
+
         var missingReading = dailyGeneratorIds
-            .Where(generatorId => !dailyTanks.Any(tank => tank.GeneratorId == generatorId && submittedTankIds.Contains(tank.Id)))
+            .Where(generatorId => requestedDailyTankByGenerator.TryGetValue(generatorId, out var requestedTankIds)
+                ? !submittedTankIds.Contains(requestedTankIds[0])
+                : !dailyTanks.Any(tank => tank.GeneratorId == generatorId && submittedTankIds.Contains(tank.Id)))
             .ToList();
         if (missingReading.Count == 0)
             return null;
@@ -744,7 +759,7 @@ public sealed class OperationalCaptureService(
 
         async Task ValidateCandidateAsync(SubmitOperationalCaptureDto candidate, IEnumerable<Guid?> ids)
         {
-            var error = await ValidateAsync(candidate, userId, siteId, now, cancellationToken);
+            var error = await ValidateAsync(candidate, userId, siteId, now, cancellationToken, validateCommercialDailyTankCoverage: false);
             if (error is null) return;
             foreach (var id in ids.Where(x => x.HasValue && x.Value != Guid.Empty).Select(x => x.Value))
                 rejected.TryAdd(id, error);
