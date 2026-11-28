@@ -455,6 +455,57 @@ public class StockSummaryServiceTests : IDisposable
         Assert.Equal(55m, dailyTank.CurrentLevelCm);
     }
 
+    [Fact]
+    public async Task GetOilStockSummaryAsync_CommercialConsumptionWithoutInventory_DoesNotDoubleDeductCurrentStock()
+    {
+        var branch = new Branch { Name = "B", Code = "B" };
+        _db.Branches.Add(branch);
+        await _db.SaveChangesAsync();
+        var station = new Station { BranchId = branch.Id, Name = "S", Code = "S" };
+        _db.Stations.Add(station);
+        await _db.SaveChangesAsync();
+        var site = new SubStation { StationId = station.Id, Name = "Site", Code = "SITE" };
+        _db.SubStations.Add(site);
+        var oilCat = new LookupCategory { Name = "OilType", DisplayName = "Oil" };
+        var txCat = new LookupCategory { Name = "OilTransactionType", DisplayName = "OilTx" };
+        _db.LookupCategories.AddRange(oilCat, txCat);
+        await _db.SaveChangesAsync();
+        var lockOil = new Lookup { CategoryId = oilCat.Id, Code = "LOCKOIL", Name = "LOCK OIL" };
+        var consumptionType = new Lookup { CategoryId = txCat.Id, Code = "Consumption", Name = "Consumption" };
+        _db.Lookups.AddRange(lockOil, consumptionType);
+        // Stock was 470 before approving 10L commercial consumption, so CurrentStock is now 460
+        _db.Oils.Add(new Oil { SubStationId = site.Id, OilLookupId = lockOil.Id, CurrentStock = 460m });
+        _db.OilTransactions.Add(new OilTransaction
+        {
+            SubStationId = site.Id,
+            GeneratorId = 1,
+            OilLookupId = lockOil.Id,
+            TransactionTypeLookupId = consumptionType.Id,
+            TransactionDate = new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc),
+            QuantityLiters = 10,
+            IsApproved = true
+        });
+        await _db.SaveChangesAsync();
+
+        var commercial = new Mock<ICommercialStationModeService>();
+        commercial.Setup(x => x.IsCommercialModeAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        commercial.Setup(x => x.GetScopeAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new CommercialStationScope(branch.Id, station.Id, site.Id));
+        var service = new StockSummaryService(_db, _scopeFilterMock.Object, _currentUser, commercial.Object);
+
+        var novResult = await service.GetOilStockSummaryAsync(new DateTime(2026, 11, 1), new DateTime(2026, 11, 30), 1);
+        var novRow = Assert.Single(novResult);
+        Assert.Equal(470, novRow.BaseStock);
+        Assert.Equal(10, novRow.Consumed);
+        Assert.Equal(0, novRow.Outbound);
+        Assert.Equal(460, novRow.RemainingStock);
+
+        var decResult = await service.GetOilStockSummaryAsync(new DateTime(2026, 12, 1), new DateTime(2026, 12, 31), 1);
+        var decRow = Assert.Single(decResult);
+        Assert.Equal(460, decRow.BaseStock);
+        Assert.Equal(0, decRow.Consumed);
+        Assert.Equal(460, decRow.RemainingStock);
+    }
+
     public void Dispose()
     {
         _db.Database.EnsureDeleted();

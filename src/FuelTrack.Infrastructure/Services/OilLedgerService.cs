@@ -1,3 +1,4 @@
+using FuelTrack.Application.Constants;
 using FuelTrack.Application.DTOs.OilLedger;
 using FuelTrack.Application.Interfaces;
 using FuelTrack.Application.Services;
@@ -39,13 +40,23 @@ public sealed class OilLedgerService(
         // C5 stocktake anchor; it must not rewrite this month's opening balance.
         var anchors = await GetAnchorsAsync(siteIds, oilLookupId, start.AddDays(1), cancellationToken);
 
+        var isCommercial = await commercialMode.IsCommercialModeAsync(cancellationToken);
         var result = new List<OilLedgerDayDto>();
         foreach (var oil in oilRows)
         {
             var anchor = anchors.Where(x => x.OilLookupId == oil.OilLookupId)
                 .OrderByDescending(x => x.InventoryDate).FirstOrDefault();
-            var opening = anchor is null ? OilBalanceCalculator.Round(oil.CurrentStock) : anchor.ActualStock;
             var effectiveFrom = anchor?.InventoryDate ?? start;
+            var deductedInOrAfterPeriod = anchor is null && isCommercial
+                ? rows.Where(x => x.OilLookupId == oil.OilLookupId
+                        && x.TypeCode == OilTransactionTypeCodes.Consumption
+                        && (x.Reference == null || !x.Reference.StartsWith("SRV-", StringComparison.OrdinalIgnoreCase))
+                        && ToBusinessDate(x.TransactionDate, timeZone) >= effectiveFrom)
+                    .Sum(x => x.QuantityLiters)
+                : 0m;
+            var opening = anchor is null
+                ? OilBalanceCalculator.Round(oil.CurrentStock + deductedInOrAfterPeriod)
+                : anchor.ActualStock;
 
             foreach (var transaction in rows.Where(x => x.OilLookupId == oil.OilLookupId)
                          .OrderBy(x => x.TransactionDate).ThenBy(x => x.Id))
@@ -129,6 +140,15 @@ public sealed class OilLedgerService(
         }
 
         var rows = await GetTransactionsAsync(siteIds, oilLookupId, cancellationToken);
+        if (anchor is null && await commercialMode.IsCommercialModeAsync(cancellationToken))
+        {
+            var deducted = rows
+                .Where(x => x.OilLookupId == oilLookupId
+                    && x.TypeCode == OilTransactionTypeCodes.Consumption
+                    && (x.Reference == null || !x.Reference.StartsWith("SRV-", StringComparison.OrdinalIgnoreCase)))
+                .Sum(x => x.QuantityLiters);
+            balance = OilBalanceCalculator.Round(balance + deducted);
+        }
         foreach (var transaction in rows.Where(x => x.OilLookupId == oilLookupId)
                      .OrderBy(x => x.TransactionDate).ThenBy(x => x.Id))
         {

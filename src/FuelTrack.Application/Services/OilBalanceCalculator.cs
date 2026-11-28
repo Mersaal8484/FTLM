@@ -44,4 +44,14 @@ public static class OilBalanceCalculator
 
     /// <summary>Outbound movements represented by the ledger's direct-outbound column.</summary>
     public static bool IsDirectOutbound(string? typeCode) => Classify(typeCode) == MovementKind.Outbound;
+
+    /// <summary>
+    /// Returns true for commercial consumption movements that deduct Oil.CurrentStock upon approval
+    /// (excluding SRV-* / VOID-SRV-* maintenance records which derive balance from the ledger alone).
+    /// </summary>
+    public static bool DeductsCurrentStockOnApproval(string? typeCode, string? reference) =>
+        string.Equals(typeCode, "Consumption", StringComparison.OrdinalIgnoreCase) &&
+        !(reference is not null &&
+          (reference.StartsWith("SRV-", StringComparison.OrdinalIgnoreCase) ||
+           reference.StartsWith("VOID-SRV-", StringComparison.OrdinalIgnoreCase)));
 }

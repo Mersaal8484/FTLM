@@ -256,6 +256,17 @@ public sealed class OperationalReviewServiceTests
         await using var db = CreateDb();
         var (submissionId, _, reviewerId, subStationId, _) = await SeedPendingSubmissionAsync(db);
         var now = DateTime.UtcNow;
+        db.Controllers.Add(new Controller
+        {
+            GeneratorId = 1,
+            Name = "Generator 1 controller",
+            Code = "CTRL-G1",
+            ControllerType = "DSE",
+            EnergyReading = 100d,
+            OperatingHours = 50d,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
         var secondGenerator = new Generator
         {
             Id = 2, SubStationId = subStationId, Name = "G2", SerialNumber = "G2",
@@ -269,6 +280,14 @@ public sealed class OperationalReviewServiceTests
                 ClientLineId = Guid.NewGuid(), CapturedAtUtc = now, ReceivedAtUtc = now,
                 BusinessDate = DateOnly.FromDateTime(now), Status = OperationalReadingStatus.Pending,
                 CreatedAt = now, UpdatedAt = now
+            },
+            new MeterReading
+            {
+                OperationalSubmissionId = submissionId, ClientLineId = Guid.NewGuid(),
+                SubjectType = MeterReadingSubjectType.GeneratorRunningHours, SubjectId = 1,
+                Kind = MeterReadingKind.DailyClosing, CapturedAtUtc = now, ReceivedAtUtc = now,
+                BusinessDate = DateOnly.FromDateTime(now), Status = OperationalReadingStatus.Pending,
+                RawValue = 125m, MultiplierSnapshot = 1m, CreatedAt = now, UpdatedAt = now
             },
             new MeterReading
             {
@@ -303,6 +322,9 @@ public sealed class OperationalReviewServiceTests
             (await db.MeterReadings.SingleAsync(x => x.SubjectId == 2)).Status);
         Assert.Equal(OperationalReadingStatus.Pending,
             (await db.OperationalSubmissions.SingleAsync(x => x.Id == submissionId)).Status);
+        var controller = await db.Controllers.SingleAsync(x => x.GeneratorId == 1);
+        Assert.Equal(500d, controller.EnergyReading);
+        Assert.Equal(125d, controller.OperatingHours);
     }
 
     // ── Reject ────────────────────────────────────────────────────────────────

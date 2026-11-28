@@ -346,6 +346,10 @@ function GeneratorsOverview({ lang }) {
                   <span style={{ color: 'var(--text-muted)' }}>{ar ? 'ساعات التشغيل' : 'Run Hours'}:</span>
                   <strong style={{ marginInlineStart: 6 }}>{fmt(gen.cumulativeRunningHours ?? gen.controllerOperatingHours, 'h')}</strong>
                 </div>
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>{ar ? 'الطاقة المنتجة' : 'Produced Energy'}:</span>
+                  <strong style={{ marginInlineStart: 6 }}>{fmt(gen.cumulativeEnergyKwh ?? gen.controllerEnergyReading, 'kWh')}</strong>
+                </div>
               </div>
 
               {/* Daily Tank Link */}

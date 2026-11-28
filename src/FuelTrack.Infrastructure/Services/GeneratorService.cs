@@ -776,6 +776,12 @@ public class GeneratorService : IGeneratorService
                 ActualPowerKW = (decimal)g.ActualPowerKW,
                 g.Manufacturer,
                 g.Model,
+                ControllerEnergyReading = g.Controller != null
+                    ? (decimal?)g.Controller.EnergyReading
+                    : null,
+                ControllerOperatingHours = g.Controller != null
+                    ? (decimal?)g.Controller.OperatingHours
+                    : null,
             })
             .ToListAsync(ct);
 
@@ -853,8 +859,8 @@ public class GeneratorService : IGeneratorService
                 op?.OilTemperatureCelsius,
                 op?.OilPressure,
                 op?.AirPressureBar,
-                hours > 0 ? hours : null,
-                energy > 0 ? energy : null,
+                hours > 0 ? hours : g.ControllerOperatingHours,
+                energy > 0 ? energy : g.ControllerEnergyReading,
                 tank?.Name,
                 tankLevel,
                 tankStock));

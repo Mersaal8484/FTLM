@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FuelTrack.Application;
+using FuelTrack.Application.Constants;
 using FuelTrack.Application.DTOs.FuelMovements;
 using FuelTrack.Application.Interfaces;
 using FuelTrack.Application.Services;
@@ -258,7 +259,9 @@ public class StockSummaryService : IStockSummaryService
         var accessibleIds = await GetAccessibleSubStationIdsAsync(userId);
 
         var (inventoryData, effectiveFromBySite) = await GetOilInventoryDataAsync(accessibleIds, fromDate, toDate);
-        var txData = await GetOilTransactionsRawAsync(accessibleIds, toDate);
+        var isCommercial = await _commercialMode.IsCommercialModeAsync();
+        var allOilTxData = await GetOilTransactionsRawAsync(accessibleIds, toDate: null);
+        var txData = allOilTxData.Where(tx => tx.TransactionDate <= toDate).ToList();
         var filteredTxData = FilterTransactionsByEffectiveFrom(txData, effectiveFromBySite, fromDate);
         var consumedData = await GetOilConsumedDataAsync(accessibleIds, fromDate, toDate, effectiveFromBySite);
         var subStationInfo = await GetSubStationInfoAsync(accessibleIds);
@@ -268,13 +271,27 @@ public class StockSummaryService : IStockSummaryService
 
         var grouped = GroupOilTransactions(filteredTxData, accessibleIds, effectiveFromBySite, fromDate);
         var inboundMap = grouped.Where(x => x.TypeCode == "Purchase").ToDictionary(x => (x.SubStationId, x.LookupId), x => x.Total);
-        var outboundMap = grouped.Where(x => OilBalanceCalculator.IsDirectOutbound(x.TypeCode))
+        var outboundMap = grouped.Where(x => OilBalanceCalculator.IsDirectOutbound(x.TypeCode) && x.TypeCode != OilTransactionTypeCodes.Consumption)
             .GroupBy(x => (x.SubStationId, x.LookupId))
             .ToDictionary(x => x.Key, x => x.Sum(value => value.Total));
         var transferOutMap = grouped.Where(x => x.TypeCode == "TransferOut").ToDictionary(x => (x.SubStationId, x.LookupId), x => x.Total);
         var transferInMap = grouped.Where(x => x.TypeCode == "TransferIn").ToDictionary(x => (x.SubStationId, x.LookupId), x => x.Total);
         var lossMap = grouped.Where(x => x.TypeCode == "Loss").ToDictionary(x => (x.SubStationId, x.LookupId), x => x.Total);
+        var txConsumedMap = grouped.Where(x => x.TypeCode == OilTransactionTypeCodes.Consumption)
+            .GroupBy(x => (x.SubStationId, x.LookupId))
+            .ToDictionary(x => x.Key, x => x.Sum(value => value.Total));
         var consumedMap = consumedData.ToDictionary(x => (x.SubStationId, x.LookupId), x => x.Consumed);
+        foreach (var entry in txConsumedMap)
+            consumedMap[entry.Key] = consumedMap.GetValueOrDefault(entry.Key, 0) + entry.Value;
+
+        var deductedConsumptionSinceEffectiveFromMap = isCommercial
+            ? allOilTxData
+                .Where(tx => accessibleIds.Contains(tx.SubStationId)
+                    && OilBalanceCalculator.DeductsCurrentStockOnApproval(tx.Code, tx.Reference)
+                    && tx.TransactionDate >= effectiveFromBySite.GetValueOrDefault(tx.SubStationId, fromDate))
+                .GroupBy(tx => (tx.SubStationId, tx.FuelLookupId))
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.QuantityLiters))
+            : new Dictionary<(int, int), double>();
         var baseStockMap = inventoryData.ToDictionary(x => (x.SubStationId, x.LookupId), x => x.ActualStockLiters);
 
         var allKeys = new HashSet<(int, int)>(
@@ -304,14 +321,17 @@ public class StockSummaryService : IStockSummaryService
             var transferIn = transferInMap.GetValueOrDefault(key, 0);
             var loss = lossMap.GetValueOrDefault(key, 0);
             var consumed = consumedMap.GetValueOrDefault(key, 0);
-            var baseStock = baseStockMap.GetValueOrDefault(key, 0);
+            var hasInventoryAnchor = baseStockMap.TryGetValue(key, out var baseStock);
 
-            if (baseStock == 0)
+            if (!hasInventoryAnchor)
             {
                 var oil = oilsData.FirstOrDefault(o => o.SubStationId == subStationId && o.OilLookupId == oilLookupId);
                 if (oil != null)
                 {
-                    baseStock = (double)oil.CurrentStock;
+                    // Commercial oil consumption approvals (EOD & AddToGenerator) already reduce
+                    // Oil.CurrentStock. Restore non-SRV commercial consumption from effectiveFrom onward
+                    // so closing = opening - consumed matches Oil.CurrentStock without double-deducting.
+                    baseStock = (double)oil.CurrentStock + deductedConsumptionSinceEffectiveFromMap.GetValueOrDefault(key, 0);
                 }
             }
 
@@ -419,19 +439,20 @@ public class StockSummaryService : IStockSummaryService
             .ToListAsync();
     }
 
-    private async Task<List<TransactionRawDto>> GetOilTransactionsRawAsync(List<int> accessibleIds, DateTime toDate)
+    private async Task<List<TransactionRawDto>> GetOilTransactionsRawAsync(List<int> accessibleIds, DateTime? toDate)
     {
         return await _db.OilTransactions
             .Where(ot => (accessibleIds.Contains(ot.SubStationId) || (ot.DestinationSubStationId.HasValue && accessibleIds.Contains(ot.DestinationSubStationId.Value)))
                       && ot.IsApproved
                       && ot.DeletedAt == null
-                      && ot.TransactionDate <= toDate)
+                      && (!toDate.HasValue || ot.TransactionDate <= toDate.Value))
             .Select(ot => new TransactionRawDto
             {
                 SubStationId = ot.SubStationId,
                 DestinationSubStationId = ot.DestinationSubStationId,
                 FuelLookupId = ot.OilLookupId,
                 Code = ot.TransactionTypeLookup.Code,
+                Reference = ot.Reference,
                 QuantityLiters = ot.QuantityLiters,
                 TransactionDate = ot.TransactionDate
             })
@@ -820,6 +841,7 @@ public class StockSummaryService : IStockSummaryService
         public int? DestinationSubStationId { get; set; }
         public int FuelLookupId { get; set; }
         public string Code { get; set; } = string.Empty;
+        public string? Reference { get; set; }
         public double QuantityLiters { get; set; }
         public DateTime TransactionDate { get; set; }
     }

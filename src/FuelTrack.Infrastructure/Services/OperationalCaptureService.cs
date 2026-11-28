@@ -437,8 +437,27 @@ public sealed class OperationalCaptureService(
         }
     }
 
-    public async Task<IReadOnlyList<OperationalHistoryItemDto>> GetMyHistoryAsync(int userId, CancellationToken cancellationToken = default) =>
-        await db.OperationalSubmissions.AsNoTracking().Where(x => x.CreatedBy == userId)
+    public async Task<IReadOnlyList<OperationalHistoryItemDto>> GetMyHistoryAsync(int userId, CancellationToken cancellationToken = default)
+    {
+        var submissions = db.OperationalSubmissions.AsNoTracking();
+        var commercialScope = await _commercialMode.GetScopeAsync(cancellationToken);
+
+        if (commercialScope is not null)
+        {
+            var accessibleSubStationIds = await scopeFilter.GetAccessibleSubStationIdsAsync(userId);
+            if (!accessibleSubStationIds.Contains(commercialScope.SubStationId))
+            {
+                return [];
+            }
+
+            submissions = submissions.Where(x => x.SubStationId == commercialScope.SubStationId);
+        }
+        else
+        {
+            submissions = submissions.Where(x => x.CreatedBy == userId);
+        }
+
+        return await submissions
             .OrderByDescending(x => x.ReceivedAtUtc).Take(100)
             .Select(x => new OperationalHistoryItemDto(
                 x.Id, x.SubStationId, x.SubStation.Name, x.ReceivedAtUtc, x.Status.ToString(),
@@ -450,6 +469,7 @@ public sealed class OperationalCaptureService(
                         t.Status.ToString(), t.EventType.ToString(), t.CapturedAtUtc))
                     .ToList()))
             .ToListAsync(cancellationToken);
+    }
 
     public async Task<IReadOnlyList<OperationalCaptureReferenceDto>> GetCaptureReferencesAsync(int userId, CancellationToken cancellationToken = default)
     {

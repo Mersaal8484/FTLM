@@ -642,6 +642,8 @@ public sealed class OperationalReviewService(
             r.ApprovedByUserId = userId;
         }
 
+        await SynchronizeGeneratorControllerCountersAsync(meterLines, now, userId, cancellationToken);
+
         submission.Status = OperationalReadingStatus.Approved;
         submission.UpdatedAt = now;
         submission.UpdatedBy = userId;
@@ -792,6 +794,8 @@ public sealed class OperationalReviewService(
                 foreach (var line in tankLines) Approve(line, now, userId);
                 foreach (var line in feederLines) Approve(line, now, userId);
                 foreach (var line in meterLines) Approve(line, now, userId);
+
+                await SynchronizeGeneratorControllerCountersAsync(meterLines, now, userId, cancellationToken);
 
                 await db.SaveChangesAsync(cancellationToken);
                 foreach (var (reading, transaction) in oilTransactions)
@@ -1388,6 +1392,52 @@ public sealed class OperationalReviewService(
         line.RejectedAt = now;
         line.RejectedByUserId = userId;
         line.RejectionReason = reason.Trim();
+    }
+
+    private async Task SynchronizeGeneratorControllerCountersAsync(
+        IReadOnlyCollection<MeterReading> approvedLines,
+        DateTime now,
+        int userId,
+        CancellationToken ct)
+    {
+        var latestCounters = approvedLines
+            .Where(r => r.Kind == MeterReadingKind.DailyClosing
+                && (r.SubjectType == MeterReadingSubjectType.GeneratorEnergyProduced
+                    || r.SubjectType == MeterReadingSubjectType.GeneratorRunningHours))
+            .GroupBy(r => new { r.SubjectId, r.SubjectType })
+            .Select(group => group
+                .OrderByDescending(r => r.CapturedAtUtc)
+                .ThenByDescending(r => r.Id)
+                .First())
+            .ToList();
+
+        if (latestCounters.Count == 0)
+            return;
+
+        var generatorIds = latestCounters.Select(r => r.SubjectId).Distinct().ToList();
+        var controllers = await db.Controllers
+            .Where(controller => controller.GeneratorId.HasValue
+                && generatorIds.Contains(controller.GeneratorId.Value))
+            .ToListAsync(ct);
+
+        foreach (var controller in controllers)
+        {
+            var generatorId = controller.GeneratorId!.Value;
+            var energy = latestCounters.FirstOrDefault(r =>
+                r.SubjectId == generatorId
+                && r.SubjectType == MeterReadingSubjectType.GeneratorEnergyProduced);
+            var hours = latestCounters.FirstOrDefault(r =>
+                r.SubjectId == generatorId
+                && r.SubjectType == MeterReadingSubjectType.GeneratorRunningHours);
+
+            if (energy is not null)
+                controller.EnergyReading = (double)(energy.RawValue * energy.MultiplierSnapshot);
+            if (hours is not null)
+                controller.OperatingHours = (double)(hours.RawValue * hours.MultiplierSnapshot);
+
+            controller.UpdatedAt = now;
+            controller.UpdatedBy = userId;
+        }
     }
 
     private async Task UpdateSubmissionStatusIfReviewCompleteAsync(
