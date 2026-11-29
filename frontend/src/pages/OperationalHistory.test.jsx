@@ -49,3 +49,37 @@ test('displays daily tank cm level and stored computed litres on submission hist
   expect(screen.getByText(/42 cm/)).toBeInTheDocument();
   expect(screen.getByText(/420 L/)).toBeInTheDocument();
 });
+
+test('shows approved and rejected commercial review results in the operational history', async () => {
+  client.get.mockResolvedValueOnce({
+    data: [
+      {
+        id: 6,
+        receivedAtUtc: '2026-11-09T18:00:00Z',
+        status: 'Approved',
+        generatorReadingCount: 1,
+        tankLevelReadingCount: 1,
+        feederLoadReadingCount: 0,
+        meterReadingCount: 2,
+      },
+      {
+        id: 7,
+        receivedAtUtc: '2026-11-09T17:00:00Z',
+        status: 'Rejected',
+        generatorReadingCount: 0,
+        tankLevelReadingCount: 0,
+        feederLoadReadingCount: 1,
+        meterReadingCount: 1,
+      },
+    ],
+  });
+
+  render(
+    <MemoryRouter>
+      <OperationalHistory />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('Approved')).toBeInTheDocument();
+  expect(screen.getByText('Rejected')).toBeInTheDocument();
+});

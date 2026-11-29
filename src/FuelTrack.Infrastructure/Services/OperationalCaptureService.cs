@@ -444,8 +444,7 @@ public sealed class OperationalCaptureService(
 
         if (commercialScope is not null)
         {
-            var accessibleSubStationIds = await scopeFilter.GetAccessibleSubStationIdsAsync(userId);
-            if (!accessibleSubStationIds.Contains(commercialScope.SubStationId))
+            if (!await CanAccessSiteAsync(userId, commercialScope.SubStationId, cancellationToken))
             {
                 return [];
             }
@@ -604,6 +603,25 @@ public sealed class OperationalCaptureService(
             || dto.GeneratorReadings.Any(x => x.OilId.HasValue && x.OilAddedLitres.GetValueOrDefault() <= 0m))
             return "An oil type and a positive oil quantity must be supplied together.";
         if (dto.MeterReadings.Any(x => x.IsMeterReset && string.IsNullOrWhiteSpace(x.ResetNote))) return "A meter-reset note is required when reset is selected.";
+
+        foreach (var line in dto.MeterReadings.Where(x => x.Kind == MeterReadingKind.DailyClosing))
+        {
+            var capturedAt = ResolveCapturedAt(line.CapturedAtOverrideUtc ?? line.CapturedAtUtc, dto.SubmissionCapturedAtUtc, now);
+            var previous = await db.MeterReadings.AsNoTracking()
+                .Where(x => x.SubjectType == line.SubjectType
+                    && x.SubjectId == line.SubjectId
+                    && x.Kind == MeterReadingKind.DailyClosing
+                    && x.CapturedAtUtc < capturedAt
+                    && ReadingApprovalPolicy.OfficialStatuses.Contains(x.Status))
+                .OrderByDescending(x => x.CapturedAtUtc)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (previous is null) continue;
+            if (line.RawValue == previous.RawValue)
+                return $"DAILY_CLOSING_MUST_INCREASE: {line.SubjectType} {line.SubjectId}.";
+            if (line.RawValue < previous.RawValue && !line.IsMeterReset)
+                return $"DAILY_CLOSING_MUST_NOT_DECREASE: {line.SubjectType} {line.SubjectId}.";
+        }
 
         var allPhotoIds = dto.GeneratorReadings.SelectMany(x => x.PhotoAttachmentIds).Concat(dto.TankLevelReadings.SelectMany(x => x.PhotoAttachmentIds).Concat(dto.TankLevelReadings.SelectMany(x => x.BeforePhotoAttachmentIds ?? []))).Concat(dto.FeederLoadReadings.SelectMany(x => x.PhotoAttachmentIds)).Concat(dto.MeterReadings.SelectMany(x => x.PhotoAttachmentIds)).Distinct().ToList();
         if (!dto.IsOfflineQueue && (dto.GeneratorReadings.Any(x => x.PhotoAttachmentIds.Count == 0) || dto.TankLevelReadings.Any(x => x.PhotoAttachmentIds.Count == 0) || dto.FeederLoadReadings.Any(x => x.PhotoAttachmentIds.Count == 0) || dto.MeterReadings.Any(x => x.PhotoAttachmentIds.Count == 0)))

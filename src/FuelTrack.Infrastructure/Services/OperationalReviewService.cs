@@ -643,6 +643,7 @@ public sealed class OperationalReviewService(
         }
 
         await SynchronizeGeneratorControllerCountersAsync(meterLines, now, userId, cancellationToken);
+        await SynchronizeFeederMeterCountersAsync(meterLines, now, userId, cancellationToken);
 
         submission.Status = OperationalReadingStatus.Approved;
         submission.UpdatedAt = now;
@@ -796,6 +797,7 @@ public sealed class OperationalReviewService(
                 foreach (var line in meterLines) Approve(line, now, userId);
 
                 await SynchronizeGeneratorControllerCountersAsync(meterLines, now, userId, cancellationToken);
+                await SynchronizeFeederMeterCountersAsync(meterLines, now, userId, cancellationToken);
 
                 await db.SaveChangesAsync(cancellationToken);
                 foreach (var (reading, transaction) in oilTransactions)
@@ -1437,6 +1439,61 @@ public sealed class OperationalReviewService(
 
             controller.UpdatedAt = now;
             controller.UpdatedBy = userId;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the physical feeder meter baseline in sync with an approved closing.
+    /// RawValue is deliberately stored: MeterMultiplier is applied to the delta,
+    /// not to the cumulative register value displayed on the meter.
+    /// </summary>
+    private async Task SynchronizeFeederMeterCountersAsync(
+        IReadOnlyCollection<MeterReading> approvedLines,
+        DateTime now,
+        int userId,
+        CancellationToken ct)
+    {
+        var latestCounters = approvedLines
+            .Where(r => r.Kind == MeterReadingKind.DailyClosing
+                && r.SubjectType == MeterReadingSubjectType.FeederEnergySent)
+            .GroupBy(r => r.SubjectId)
+            .Select(group => group
+                .OrderByDescending(r => r.CapturedAtUtc)
+                .ThenByDescending(r => r.Id)
+                .First())
+            .ToList();
+
+        if (latestCounters.Count == 0)
+            return;
+
+        var feederIds = latestCounters.Select(r => r.SubjectId).Distinct().ToList();
+        var feeders = await db.Feeders
+            .Where(feeder => feederIds.Contains(feeder.Id))
+            .ToListAsync(ct);
+        var meterIds = latestCounters.Where(r => r.MeterId.HasValue).Select(r => r.MeterId!.Value)
+            .Concat(feeders.Where(f => f.MeterId.HasValue).Select(f => f.MeterId!.Value))
+            .Distinct()
+            .ToList();
+        if (meterIds.Count == 0)
+            return;
+
+        var metersById = await db.Meters
+            .Where(meter => meterIds.Contains(meter.Id))
+            .ToDictionaryAsync(meter => meter.Id, ct);
+
+        foreach (var feeder in feeders)
+        {
+            var reading = latestCounters.FirstOrDefault(r => r.SubjectId == feeder.Id);
+            if (reading is null)
+                continue;
+
+            var meterId = reading.MeterId ?? feeder.MeterId;
+            if (meterId is null || !metersById.TryGetValue(meterId.Value, out var meter))
+                continue;
+
+            meter.EnergyReading = (double)reading.RawValue;
+            meter.UpdatedAt = now;
+            meter.UpdatedBy = userId;
         }
     }
 

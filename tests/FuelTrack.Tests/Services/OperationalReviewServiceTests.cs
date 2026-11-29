@@ -315,7 +315,8 @@ public sealed class OperationalReviewServiceTests
         Assert.Equal(OperationalReadingStatus.Approved,
             (await db.OperationalGeneratorReadings.SingleAsync(x => x.GeneratorId == 1)).Status);
         Assert.Equal(OperationalReadingStatus.Approved,
-            (await db.MeterReadings.SingleAsync(x => x.SubjectId == 1)).Status);
+            (await db.MeterReadings.SingleAsync(x =>
+                x.SubjectType == MeterReadingSubjectType.GeneratorEnergyProduced && x.SubjectId == 1)).Status);
         Assert.Equal(OperationalReadingStatus.Pending,
             (await db.OperationalGeneratorReadings.SingleAsync(x => x.GeneratorId == 2)).Status);
         Assert.Equal(OperationalReadingStatus.Pending,
@@ -325,6 +326,58 @@ public sealed class OperationalReviewServiceTests
         var controller = await db.Controllers.SingleAsync(x => x.GeneratorId == 1);
         Assert.Equal(500d, controller.EnergyReading);
         Assert.Equal(125d, controller.OperatingHours);
+    }
+
+    [Fact]
+    public async Task ApproveBundle_FeederClosingUpdatesLinkedMeterForTheNextPreviousReading()
+    {
+        await using var db = CreateDb();
+        var (submissionId, submitterId, reviewerId, subStationId, _) = await SeedPendingSubmissionAsync(db);
+        var now = DateTime.UtcNow;
+        var meter = new Meter
+        {
+            Id = 2, SubStationId = subStationId, Name = "Feeder meter", EnergyReading = 7_500d,
+            CreatedAt = now, UpdatedAt = now
+        };
+        var feeder = new Feeder
+        {
+            Id = 1, SubStationId = subStationId, Code = "F1", Name = "Feeder 1", MeterId = meter.Id,
+            CreatedAt = now, UpdatedAt = now
+        };
+        db.AddRange(meter, feeder,
+            new FeederLoadReading
+            {
+                OperationalSubmissionId = submissionId, FeederId = feeder.Id, ClientLineId = Guid.NewGuid(),
+                CapturedAtUtc = now, ReceivedAtUtc = now, BusinessDate = DateOnly.FromDateTime(now),
+                Status = OperationalReadingStatus.Pending, ActiveLoadKw = 500m,
+                CreatedAt = now, UpdatedAt = now, CreatedBy = submitterId, UpdatedBy = submitterId
+            },
+            new MeterReading
+            {
+                OperationalSubmissionId = submissionId, ClientLineId = Guid.NewGuid(),
+                SubjectType = MeterReadingSubjectType.FeederEnergySent, SubjectId = feeder.Id, MeterId = meter.Id,
+                Kind = MeterReadingKind.DailyClosing, CapturedAtUtc = now, ReceivedAtUtc = now,
+                BusinessDate = DateOnly.FromDateTime(now), Status = OperationalReadingStatus.Pending,
+                RawValue = 8_000m, MultiplierSnapshot = 2m,
+                CreatedAt = now, UpdatedAt = now, CreatedBy = submitterId, UpdatedBy = submitterId
+            },
+            new CustomerFeatureSetting
+            {
+                Key = CommercialStationModeService.FeatureKey,
+                IsEnabled = true,
+                Value = CommercialStationModeService.CommercialModeValue,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        await db.SaveChangesAsync();
+
+        var result = await CreateService(db, commercialMode: true)
+            .ApproveBundleAsync(submissionId, "feeder", feeder.Id, reviewerId);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(OperationalReadingStatus.Approved,
+            (await db.MeterReadings.SingleAsync(x => x.SubjectType == MeterReadingSubjectType.FeederEnergySent)).Status);
+        Assert.Equal(8_000d, (await db.Meters.SingleAsync(x => x.Id == meter.Id)).EnergyReading);
     }
 
     // ── Reject ────────────────────────────────────────────────────────────────

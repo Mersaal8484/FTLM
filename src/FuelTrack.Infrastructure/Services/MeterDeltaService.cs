@@ -93,9 +93,6 @@ public sealed class MeterDeltaService(FuelTrackDbContext db) : IMeterDeltaServic
         if (reading is null)
             return Result.NotFound("Meter reading not found.");
 
-        if (reading.IsMeterReset)
-            return Result.Success(); // reset always bypasses monotonicity
-
         // Previous approved reading for same subject
         var prev = await db.MeterReadings
             .AsNoTracking()
@@ -106,10 +103,19 @@ public sealed class MeterDeltaService(FuelTrackDbContext db) : IMeterDeltaServic
             .OrderByDescending(r => r.CapturedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+        if (prev is not null && prev.RawValue == reading.RawValue)
+            return Result.Failure(
+                $"Reading value {reading.RawValue} must be greater than the previous approved value {prev.RawValue}.", 422);
+
         if (prev is not null && prev.RawValue > reading.RawValue)
+        {
+            if (reading.IsMeterReset)
+                return Result.Success();
+
             return Result.Failure(
                 $"Reading value {reading.RawValue} is less than the previous approved value {prev.RawValue}. " +
                 "Flag IsMeterReset to override.", 422);
+        }
 
         // Next approved reading for same subject
         var next = await db.MeterReadings
@@ -121,9 +127,9 @@ public sealed class MeterDeltaService(FuelTrackDbContext db) : IMeterDeltaServic
             .OrderBy(r => r.CapturedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (next is not null && !next.IsMeterReset && reading.RawValue > next.RawValue)
+        if (next is not null && !next.IsMeterReset && reading.RawValue >= next.RawValue)
             return Result.Failure(
-                $"Reading value {reading.RawValue} is greater than the next approved value {next.RawValue}. " +
+                $"Reading value {reading.RawValue} must be less than the next approved value {next.RawValue}. " +
                 "Approval would break monotonic order.", 422);
 
         return Result.Success();

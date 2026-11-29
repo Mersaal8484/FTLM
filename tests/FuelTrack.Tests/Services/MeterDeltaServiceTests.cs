@@ -181,6 +181,23 @@ public sealed class MeterDeltaServiceTests
     }
 
     [Fact]
+    public async Task ValidateMonotonicity_RejectsValueEqualToPreviousApprovedReading()
+    {
+        await using var db = CreateDb();
+        var (_, genId, subId) = await SeedBaseAsync(db);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var previous = BuildClosing(subId, genId, today.AddDays(-1), DateTime.UtcNow.AddHours(-1), 1_000m);
+        var current = BuildClosing(subId, genId, today, DateTime.UtcNow, 1_000m, isApproved: false);
+        db.MeterReadings.AddRange(previous, current);
+        await db.SaveChangesAsync();
+
+        var result = await new MeterDeltaService(db).ValidateMonotonicityAsync(current.Id);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(422, result.StatusCode);
+    }
+
+    [Fact]
     public async Task ValidateMonotonicity_AllowsReset()
     {
         await using var db = CreateDb();

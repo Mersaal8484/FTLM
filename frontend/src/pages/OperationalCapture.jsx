@@ -326,7 +326,7 @@ export default function OperationalCapture() {
     const previousItem = previousReadings.find(item => item.subjectType === subjectType && item.subjectId === subjectId);
     const previous = official ? previousItem?.latestOfficialDailyClosing : previousItem?.latestAny;
     if (rawValue === '' || rawValue == null || !previous) return null;
-    if (Number(rawValue) < Number(previous.rawValue)) return t('operational.capture.counterLowerWarning');
+    if (Number(rawValue) <= Number(previous.rawValue)) return t('operational.capture.counterLowerWarning');
     if (previousItem?.recentAverageDelta > 0 && Number(rawValue) - Number(previous.rawValue) > Number(previousItem.recentAverageDelta) * 3)
       return t('operational.capture.counterAbnormalJumpWarning');
     return null;
@@ -354,7 +354,7 @@ export default function OperationalCapture() {
     if (captureKind !== 'dailyClosing') return null;
     const deltaFor = (subjectType, subjectId, rawValue, multiplier = 1) => {
       const previous = previousFor(subjectType, subjectId, true);
-      if (!previous || rawValue === '' || rawValue == null || Number(rawValue) < Number(previous.rawValue)) return 0;
+      if (!previous || rawValue === '' || rawValue == null || Number(rawValue) <= Number(previous.rawValue)) return 0;
       return (Number(rawValue) - Number(previous.rawValue)) * Number(multiplier || 1);
     };
     const producedGen = lines.filter(line => line.kind === 'generator')
@@ -442,7 +442,10 @@ export default function OperationalCapture() {
         const previous = previousFor(counter.subjectType, line.subjectId, captureKind === 'dailyClosing');
         const resetKey = `${counter.key}Reset`;
         const noteKey = `${counter.key}ResetNote`;
-        return previous && line.values[counter.key] !== '' && Number(line.values[counter.key]) < Number(previous.rawValue) && (!line.values[resetKey] || !String(line.values[noteKey] || '').trim());
+        if (!previous || line.values[counter.key] === '') return false;
+        if (Number(line.values[counter.key]) === Number(previous.rawValue)) return true;
+        return Number(line.values[counter.key]) < Number(previous.rawValue)
+          && (!line.values[resetKey] || !String(line.values[noteKey] || '').trim());
       });
     });
     if (invalidReset) { window.alert(t('operational.capture.counterResetRequired')); return; }

@@ -37,7 +37,7 @@ function StatusChip({ status }) {
   const { t } = useTranslation();
   const map = {
     Pending:      { color: 'var(--warning)', label: t('operational.history.pending') },
-    Approved:     { color: 'var(--success)', label: t('operational.balance.import') },
+    Approved:     { color: 'var(--success)', label: t('movements.status.approved') },
     Rejected:     { color: 'var(--danger)', label: t('movements.status.rejected') },
     Recorded:     { color: 'var(--primary)', label: 'Recorded' },
     AwaitingPhoto:{ color: 'var(--purple)', label: t('operational.balance.notMeasured') },
@@ -310,6 +310,7 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
       hasPending: entries.some((entry) => entry.status === 'Pending'),
     };
   });
+  const pendingCommercialGeneratorRows = commercialGeneratorRows.filter((row) => row.hasPending);
   const commercialFeederRows = distinctPositiveIds([
     ...data.feederLines.map((line) => line.values?.feederId),
     ...data.meterLines.filter((line) => isSubject(line, 2, 'FeederEnergySent')).map((line) => line.subjectId),
@@ -330,7 +331,7 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
       hasReuseWarning: entries.some((entry) => entry.hasReuseWarning),
       hasPending: entries.some((entry) => entry.status === 'Pending'),
     };
-  });
+  }).filter((row) => row.hasPending);
   const displayNumber = (value) => value == null ? '—' : Number(value).toLocaleString('en-US', { maximumFractionDigits: 2 });
   const meterDifference = (line) => line?.deltaPreview
     ?? (!line?.isMeterReset && line?.rawValue != null && line?.previousApprovedValue != null
@@ -426,7 +427,7 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
             <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 12px' }}>
               {t('operational.review.generatorEndOfDayNote')}
             </p>
-            {commercialGeneratorRows.length === 0 ? (
+            {pendingCommercialGeneratorRows.length === 0 ? (
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>{t('operational.review.noGeneratorEndOfDayData')}</p>
             ) : (
               <div style={{ overflowX: 'auto' }}>
@@ -453,10 +454,10 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {commercialGeneratorRows.map((row) => (
+                    {pendingCommercialGeneratorRows.map((row) => (
                       <tr key={row.id}>
                         <td style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
-                          {row.name} <StatusChip status={row.status} />
+                          {row.name} <StatusChip status={row.hasPending ? 'Pending' : row.status} />
                           {row.hasSkewWarning && <AlertTriangle size={13} style={{ color: 'var(--warning)', marginInlineStart: 4, verticalAlign: 'middle' }} />}
                         </td>
                         <td>{row.consumption?.dailyTankName || row.tank?.values?.fuelTankName || '—'}</td>
@@ -507,7 +508,7 @@ function SubmissionDetail({ ids, reviewGroup, onBack }) {
                     {commercialFeederRows.map((row) => (
                       <tr key={row.id}>
                         <td style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
-                          {row.name} <StatusChip status={row.status} />
+                          {row.name} <StatusChip status={row.hasPending ? 'Pending' : row.status} />
                           {row.hasSkewWarning && <AlertTriangle size={13} style={{ color: 'var(--warning)', marginInlineStart: 4, verticalAlign: 'middle' }} />}
                         </td>
                         <td>{displayNumber(row.counter?.previousApprovedValue)}</td>
